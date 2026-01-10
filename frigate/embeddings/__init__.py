@@ -319,3 +319,15 @@ class EmbeddingsContext:
             EmbeddingsRequestEnum.summarize_review.value,
             {"start_ts": start_ts, "end_ts": end_ts},
         )
+
+    def get_face_auto_add_status(self) -> dict[str, Any]:
+        """Get the status of unknown face auto-add tracking."""
+        return self.requestor.send_data(
+            EmbeddingsRequestEnum.get_face_auto_add_status.value, {}
+        )
+
+    def clear_face_auto_add_clusters(self) -> dict[str, Any]:
+        """Clear all tracked unknown face clusters."""
+        return self.requestor.send_data(
+            EmbeddingsRequestEnum.clear_face_auto_add_clusters.value, {}
+        )

@@ -7,13 +7,85 @@ from ..base import FrigateBaseModel
 from ..env import EnvString
 from .objects import DEFAULT_TRACKED_OBJECTS
 
-__all__ = ["OnvifConfig", "PtzAutotrackConfig", "ZoomingModeEnum"]
+__all__ = ["OnvifConfig", "PtzAutotrackConfig", "PtzPatrolConfig", "PatrolPresetConfig", "ZoomingModeEnum"]
 
 
 class ZoomingModeEnum(str, Enum):
     disabled = "disabled"
     absolute = "absolute"
     relative = "relative"
+
+
+class PatrolPresetConfig(FrigateBaseModel):
+    """Configuration for a single patrol preset position."""
+
+    name: str = Field(title="Preset name to move to.")
+    dwell_time: int = Field(
+        default=10,
+        title="Seconds to stay at this position.",
+        ge=1,
+        le=300,
+    )
+    priority: int = Field(
+        default=1,
+        title="Base priority (higher = visited more often).",
+        ge=1,
+        le=10,
+    )
+
+
+class PtzPatrolConfig(FrigateBaseModel):
+    """Configuration for AI-assisted PTZ patrolling."""
+
+    enabled: bool = Field(default=False, title="Enable PTZ patrolling.")
+    presets: list[PatrolPresetConfig] = Field(
+        default_factory=list,
+        title="List of preset positions to patrol.",
+    )
+    default_dwell_time: int = Field(
+        default=10,
+        title="Default seconds to stay at each position if not specified.",
+        ge=1,
+        le=300,
+    )
+    pause_on_motion: bool = Field(
+        default=True,
+        title="Pause patrol when motion is detected at current position.",
+    )
+    pause_on_detection: bool = Field(
+        default=True,
+        title="Pause patrol when an object is detected at current position.",
+    )
+    max_pause_time: int = Field(
+        default=60,
+        title="Maximum seconds to pause before resuming patrol.",
+        ge=10,
+        le=600,
+    )
+    ai_scene_analysis: bool = Field(
+        default=False,
+        title="Use AI to analyze scenes and adjust patrol behavior.",
+    )
+    activity_learning: bool = Field(
+        default=True,
+        title="Learn activity patterns to prioritize busy areas.",
+    )
+    schedule_enabled: bool = Field(
+        default=False,
+        title="Enable time-based patrol schedule.",
+    )
+    schedule_start: str = Field(
+        default="00:00",
+        title="Time to start patrol (HH:MM format).",
+    )
+    schedule_end: str = Field(
+        default="23:59",
+        title="Time to end patrol (HH:MM format).",
+    )
+    enabled_in_config: Optional[bool] = Field(
+        default=None,
+        title="Keep track of original state of patrol.",
+    )
 
 
 class PtzAutotrackConfig(FrigateBaseModel):
@@ -80,6 +152,10 @@ class OnvifConfig(FrigateBaseModel):
     autotracking: PtzAutotrackConfig = Field(
         default_factory=PtzAutotrackConfig,
         title="PTZ auto tracking config.",
+    )
+    patrol: PtzPatrolConfig = Field(
+        default_factory=PtzPatrolConfig,
+        title="PTZ patrol config.",
     )
     ignore_time_mismatch: bool = Field(
         default=False,

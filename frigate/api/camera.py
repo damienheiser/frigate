@@ -998,3 +998,252 @@ async def onvif_probe(
                     await onvif_camera.close()
             except Exception as e:
                 logger.debug(f"Error closing ONVIF camera session: {e}")
+
+
+@router.get(
+    "/{camera_name}/geometry",
+    summary="Get camera geometry calibration",
+    dependencies=[Depends(require_camera_access)],
+)
+async def get_camera_geometry(request: Request, camera_name: str):
+    """Get the camera geometry calibration status and inferred parameters.
+
+    Returns the current geometry calibration including:
+    - Inferred camera tilt angle and mounting height
+    - Calibration confidence and sample count
+    - Current orientation classification
+    """
+    if camera_name not in request.app.frigate_config.cameras:
+        return JSONResponse(
+            content={"success": False, "message": "Camera not found"},
+            status_code=404,
+        )
+
+    camera_config = request.app.frigate_config.cameras[camera_name]
+    geometry = camera_config.geometry
+
+    # Get calibration stats from the processor
+    processor = request.app.detected_frames_processor
+    stats = processor.get_geometry_stats(camera_name)
+
+    return JSONResponse(
+        content={
+            "success": True,
+            "camera": camera_name,
+            "geometry": {
+                "auto_calibrate": geometry.auto_calibrate,
+                "orientation": geometry.orientation.value,
+                "mounting_height": geometry.mounting_height,
+                "tilt_angle": geometry.tilt_angle,
+                "vanishing_point_y": geometry.vanishing_point_y,
+                "pixels_per_meter_at_center": geometry.pixels_per_meter_at_center,
+                "calibration_confidence": geometry.calibration_confidence,
+                "last_calibration_time": geometry.last_calibration_time,
+                "reference_person_height": geometry.reference_person_height,
+            },
+            "calibration_stats": stats,
+        }
+    )
+
+
+@router.post(
+    "/{camera_name}/geometry/calibrate",
+    summary="Trigger geometry calibration",
+    dependencies=[Depends(require_role(["admin"]))],
+)
+async def trigger_geometry_calibration(request: Request, camera_name: str):
+    """Manually trigger camera geometry calibration.
+
+    Forces a new calibration using the collected person detection samples.
+    """
+    if camera_name not in request.app.frigate_config.cameras:
+        return JSONResponse(
+            content={"success": False, "message": "Camera not found"},
+            status_code=404,
+        )
+
+    processor = request.app.detected_frames_processor
+
+    if camera_name not in processor.geometry_calibrators:
+        return JSONResponse(
+            content={
+                "success": False,
+                "message": "Geometry calibration not enabled for this camera",
+            },
+            status_code=400,
+        )
+
+    calibrator = processor.geometry_calibrators[camera_name]
+    result = calibrator.calibrate()
+
+    if result:
+        calibrator.apply_to_config(result)
+        return JSONResponse(
+            content={
+                "success": True,
+                "message": "Calibration completed successfully",
+                "result": {
+                    "tilt_angle": result.tilt_angle,
+                    "mounting_height": result.mounting_height,
+                    "vanishing_point_y": result.vanishing_point_y,
+                    "confidence": result.confidence,
+                    "num_samples": result.num_samples,
+                    "r_squared": result.r_squared,
+                },
+            }
+        )
+    else:
+        return JSONResponse(
+            content={
+                "success": False,
+                "message": "Calibration failed - not enough samples or poor fit",
+                "samples_collected": len(calibrator.samples),
+                "min_samples_needed": calibrator.config.calibration_min_samples,
+            },
+            status_code=400,
+        )
+
+
+@router.post(
+    "/{camera_name}/geometry/reset",
+    summary="Reset geometry calibration",
+    dependencies=[Depends(require_role(["admin"]))],
+)
+async def reset_geometry_calibration(request: Request, camera_name: str):
+    """Reset camera geometry calibration and clear collected samples."""
+    if camera_name not in request.app.frigate_config.cameras:
+        return JSONResponse(
+            content={"success": False, "message": "Camera not found"},
+            status_code=404,
+        )
+
+    processor = request.app.detected_frames_processor
+
+    if camera_name not in processor.geometry_calibrators:
+        return JSONResponse(
+            content={
+                "success": False,
+                "message": "Geometry calibration not enabled for this camera",
+            },
+            status_code=400,
+        )
+
+    calibrator = processor.geometry_calibrators[camera_name]
+    calibrator.clear_samples()
+
+    # Reset config values
+    camera_config = request.app.frigate_config.cameras[camera_name]
+    camera_config.geometry.vanishing_point_y = None
+    camera_config.geometry.tilt_angle = None
+    camera_config.geometry.mounting_height = None
+    camera_config.geometry.pixels_per_meter_at_center = None
+    camera_config.geometry.calibration_confidence = 0.0
+    camera_config.geometry.last_calibration_time = None
+
+    return JSONResponse(
+        content={
+            "success": True,
+            "message": "Geometry calibration reset successfully",
+        }
+    )
+
+
+# PTZ Patrol endpoints
+
+
+@router.get(
+    "/{camera_name}/patrol/status",
+    summary="Get patrol status for a camera",
+    dependencies=[Depends(require_camera_access())],
+)
+async def get_patrol_status(request: Request, camera_name: str):
+    """Get the current patrol status for a camera."""
+    if camera_name not in request.app.frigate_config.cameras:
+        return JSONResponse(
+            content={"success": False, "message": "Camera not found"},
+            status_code=404,
+        )
+
+    # Get patrol controller from autotracker
+    if not hasattr(request.app, "detected_frames_processor"):
+        return JSONResponse(
+            content={"success": False, "message": "Patrol not available"},
+            status_code=503,
+        )
+
+    processor = request.app.detected_frames_processor
+    if not hasattr(processor, "ptz_autotracker_thread"):
+        return JSONResponse(
+            content={"success": False, "message": "PTZ not available"},
+            status_code=503,
+        )
+
+    patrol_controller = processor.ptz_autotracker_thread.ptz_autotracker.patrol_controller
+
+    return JSONResponse(content=patrol_controller.get_status(camera_name))
+
+
+@router.get(
+    "/patrol/status",
+    summary="Get patrol status for all cameras",
+    dependencies=[Depends(allow_any_authenticated)],
+)
+async def get_all_patrol_status(request: Request):
+    """Get patrol status for all cameras."""
+    if not hasattr(request.app, "detected_frames_processor"):
+        return JSONResponse(content={})
+
+    processor = request.app.detected_frames_processor
+    if not hasattr(processor, "ptz_autotracker_thread"):
+        return JSONResponse(content={})
+
+    patrol_controller = processor.ptz_autotracker_thread.ptz_autotracker.patrol_controller
+
+    return JSONResponse(content=patrol_controller.get_all_status())
+
+
+@router.post(
+    "/{camera_name}/patrol/reset",
+    summary="Reset patrol activity statistics",
+    dependencies=[Depends(require_role(["admin"]))],
+)
+async def reset_patrol_activity(request: Request, camera_name: str):
+    """Reset learned activity statistics for a camera's patrol."""
+    if camera_name not in request.app.frigate_config.cameras:
+        return JSONResponse(
+            content={"success": False, "message": "Camera not found"},
+            status_code=404,
+        )
+
+    if not hasattr(request.app, "detected_frames_processor"):
+        return JSONResponse(
+            content={"success": False, "message": "Patrol not available"},
+            status_code=503,
+        )
+
+    processor = request.app.detected_frames_processor
+    if not hasattr(processor, "ptz_autotracker_thread"):
+        return JSONResponse(
+            content={"success": False, "message": "PTZ not available"},
+            status_code=503,
+        )
+
+    patrol_controller = processor.ptz_autotracker_thread.ptz_autotracker.patrol_controller
+
+    success = patrol_controller.reset_activity_stats(camera_name)
+
+    if success:
+        return JSONResponse(
+            content={
+                "success": True,
+                "message": "Patrol activity statistics reset successfully",
+            }
+        )
+    else:
+        return JSONResponse(
+            content={
+                "success": False,
+                "message": "Patrol not enabled for this camera",
+            },
+            status_code=400,
+        )

@@ -25,6 +25,7 @@ from frigate.data_processing.common.face.model import (
     FaceNetRecognizer,
     FaceRecognizer,
 )
+from frigate.data_processing.common.face.unknown_tracker import UnknownFaceTracker
 from frigate.types import TrackedObjectUpdateTypesEnum
 from frigate.util.builtin import EventsPerSecond, InferenceSpeed
 from frigate.util.image import area
@@ -94,6 +95,11 @@ class FaceRealTimeProcessor(RealTimeProcessorApi):
             self.recognizer = ArcFaceRecognizer(self.config)
 
         self.recognizer.build()
+
+        # Initialize unknown face tracker for auto-add feature
+        self.unknown_tracker: UnknownFaceTracker | None = None
+        if self.face_config.auto_add_enabled:
+            self.unknown_tracker = UnknownFaceTracker(self.face_config)
 
     def __download_models(self, path: str) -> None:
         try:
@@ -336,6 +342,33 @@ class FaceRealTimeProcessor(RealTimeProcessorApi):
         if topic == EmbeddingsRequestEnum.clear_face_classifier.value:
             self.recognizer.clear()
             return {"success": True, "message": "Face classifier cleared."}
+        elif topic == EmbeddingsRequestEnum.get_face_auto_add_status.value:
+            if self.unknown_tracker is None:
+                return {
+                    "success": True,
+                    "enabled": False,
+                    "message": "Auto-add is not enabled.",
+                    "clusters": [],
+                }
+            stats = self.unknown_tracker.get_cluster_stats()
+            return {
+                "success": True,
+                "enabled": True,
+                "num_clusters": stats["num_clusters"],
+                "clusters": stats["clusters"],
+                "next_identity_number": stats["next_identity_number"],
+            }
+        elif topic == EmbeddingsRequestEnum.clear_face_auto_add_clusters.value:
+            if self.unknown_tracker is None:
+                return {
+                    "success": False,
+                    "message": "Auto-add is not enabled.",
+                }
+            self.unknown_tracker.clear_clusters()
+            return {
+                "success": True,
+                "message": "Unknown face clusters cleared.",
+            }
         elif topic == EmbeddingsRequestEnum.recognize_face.value:
             img = cv2.imdecode(
                 np.frombuffer(base64.b64decode(request_data["image"]), dtype=np.uint8),
@@ -524,26 +557,59 @@ class FaceRealTimeProcessor(RealTimeProcessorApi):
         timestamp: float,
         sub_label: str,
         score: float,
-    ) -> None:
-        if self.config.face_recognition.save_attempts:
+    ) -> Optional[str]:
+        """
+        Write face attempt to disk and optionally track unknown faces.
+
+        Returns the new identity name if auto-add created one, None otherwise.
+        """
+        file = None
+        new_identity = None
+        safe_label = sub_label.replace("-", "_") if "-" in sub_label else sub_label
+
+        # Determine if we should save this face image
+        # Save if: (1) save_attempts > 0, OR (2) auto-add is enabled and this is unknown
+        should_save = self.config.face_recognition.save_attempts > 0
+        should_save_for_auto_add = (
+            self.unknown_tracker is not None and sub_label == "unknown"
+        )
+
+        if should_save or should_save_for_auto_add:
             # write face to library
             folder = os.path.join(FACE_DIR, "train")
-
-            if "-" in sub_label:
-                sub_label = sub_label.replace("-", "_")
-
             file = os.path.join(
-                folder, f"{event_id}-{timestamp}-{sub_label}-{score}.webp"
+                folder, f"{event_id}-{timestamp}-{safe_label}-{score}.webp"
             )
             os.makedirs(folder, exist_ok=True)
             cv2.imwrite(file, frame)
 
-            files = sorted(
-                filter(lambda f: (f.endswith(".webp")), os.listdir(folder)),
-                key=lambda f: os.path.getctime(os.path.join(folder, f)),
-                reverse=True,
-            )
+            # Only manage file count if save_attempts is set (not for auto-add only)
+            if self.config.face_recognition.save_attempts > 0:
+                files = sorted(
+                    filter(lambda f: (f.endswith(".webp")), os.listdir(folder)),
+                    key=lambda f: os.path.getctime(os.path.join(folder, f)),
+                    reverse=True,
+                )
 
-            # delete oldest face image if maximum is reached
-            if len(files) > self.config.face_recognition.save_attempts:
-                Path(os.path.join(folder, files[-1])).unlink(missing_ok=True)
+                # delete oldest face image if maximum is reached
+                if len(files) > self.config.face_recognition.save_attempts:
+                    Path(os.path.join(folder, files[-1])).unlink(missing_ok=True)
+
+        # Track unknown faces for auto-add feature
+        if self.unknown_tracker is not None and sub_label == "unknown" and file:
+            embedding = self.recognizer.embed(frame)
+            if embedding is not None:
+                new_identity = self.unknown_tracker.add_unknown_face(
+                    embedding=embedding,
+                    image_path=file,
+                    timestamp=timestamp,
+                    score=score,
+                    event_id=event_id,
+                )
+
+                if new_identity:
+                    # New identity created - clear recognizer to rebuild with new face
+                    logger.info(f"Auto-added new face identity: {new_identity}")
+                    self.recognizer.clear()
+
+        return new_identity

@@ -13,6 +13,8 @@ __all__ = [
     "SemanticSearchConfig",
     "CameraSemanticSearchConfig",
     "LicensePlateRecognitionConfig",
+    "CrossCameraReIdConfig",
+    "PersistentIdentityConfig",
 ]
 
 
@@ -216,6 +218,38 @@ class FaceRecognitionConfig(FrigateBaseModel):
         title="The device key to use for face recognition.",
         description="This is an override, to target a specific device. See https://onnxruntime.ai/docs/execution-providers/ for more information",
     )
+    # Auto-add unknown faces configuration
+    auto_add_enabled: bool = Field(
+        default=False,
+        title="Automatically add recurring unknown faces to the library.",
+        description="When enabled, unknown faces that appear frequently with consistent embeddings will be auto-registered.",
+    )
+    auto_add_min_samples: int = Field(
+        default=5,
+        title="Minimum face samples required before auto-adding.",
+        description="The number of high-quality face samples needed from a cluster before creating a new identity.",
+        ge=3,
+        le=20,
+    )
+    auto_add_similarity: float = Field(
+        default=0.85,
+        title="Minimum similarity for clustering unknown faces.",
+        description="Faces must have at least this cosine similarity to be considered the same unknown person.",
+        gt=0.5,
+        le=1.0,
+    )
+    auto_add_max_unknowns: int = Field(
+        default=10,
+        title="Maximum unknown identities to track simultaneously.",
+        description="Limits memory usage by capping the number of unknown person clusters tracked.",
+        ge=1,
+        le=50,
+    )
+    auto_add_name_prefix: str = Field(
+        default="person",
+        title="Prefix for auto-generated identity names.",
+        description="New identities will be named '{prefix}_{number}', e.g., 'person_001'.",
+    )
 
 
 class CameraFaceRecognitionConfig(FrigateBaseModel):
@@ -323,3 +357,92 @@ class CameraAudioTranscriptionConfig(FrigateBaseModel):
     )
 
     model_config = ConfigDict(extra="forbid", protected_namespaces=())
+
+
+class CrossCameraReIdConfig(FrigateBaseModel):
+    """Configuration for cross-camera object re-identification."""
+
+    enabled: bool = Field(
+        default=False,
+        title="Enable cross-camera re-identification.",
+        description="Track the same object (person, car, etc.) as it moves between camera views.",
+    )
+    similarity_threshold: float = Field(
+        default=0.65,
+        title="Similarity threshold for matching.",
+        description="Minimum similarity score (0-1) required to consider two detections as the same object. Higher = stricter matching.",
+        gt=0.0,
+        le=1.0,
+    )
+    max_time_gap: int = Field(
+        default=300,
+        title="Maximum time gap in seconds.",
+        description="Maximum time difference between events to consider them as the same object.",
+        ge=10,
+        le=3600,
+    )
+    labels: List[str] = Field(
+        default=["person", "car", "motorcycle", "bicycle", "dog", "cat"],
+        title="Labels to track across cameras.",
+        description="Object types to perform cross-camera re-identification on.",
+    )
+    require_sub_label_match: bool = Field(
+        default=True,
+        title="Require sub-label match when present.",
+        description="If both events have sub-labels (face name, license plate), require them to match.",
+    )
+
+
+class PersistentIdentityConfig(FrigateBaseModel):
+    """Configuration for persistent identity tracking across time.
+
+    This feature tracks recurring visitors (people, vehicles, etc.) across
+    multiple detection sessions, even across days or weeks. It maintains
+    a library of known identities with their visual embeddings and allows
+    linking new detections to previously seen individuals.
+    """
+
+    enabled: bool = Field(
+        default=False,
+        title="Enable persistent identity tracking.",
+        description="Track recurring visitors across detection sessions over time.",
+    )
+    similarity_threshold: float = Field(
+        default=0.70,
+        title="Similarity threshold for identity matching.",
+        description="Minimum similarity score (0-1) to match a detection to an existing identity. Higher = stricter matching.",
+        gt=0.0,
+        le=1.0,
+    )
+    min_sightings_to_confirm: int = Field(
+        default=3,
+        title="Minimum sightings to confirm identity.",
+        description="Number of consistent sightings required before an identity is considered confirmed.",
+        ge=1,
+        le=20,
+    )
+    labels: List[str] = Field(
+        default=["person"],
+        title="Labels to track as persistent identities.",
+        description="Object types to perform persistent identity tracking on. Typically 'person' works best.",
+    )
+    merge_threshold: float = Field(
+        default=0.85,
+        title="Automatic merge threshold.",
+        description="Similarity threshold above which two identities may be auto-merged. Set to 1.0 to disable auto-merge.",
+        gt=0.0,
+        le=1.0,
+    )
+    retention_days: int = Field(
+        default=90,
+        title="Identity retention period in days.",
+        description="How long to keep identity records without new sightings. Set to 0 for indefinite retention.",
+        ge=0,
+    )
+    max_identities: int = Field(
+        default=1000,
+        title="Maximum number of identities to track.",
+        description="Limit on total identities stored. Oldest inactive identities are removed when limit is reached.",
+        ge=10,
+        le=100000,
+    )

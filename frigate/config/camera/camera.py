@@ -28,11 +28,13 @@ from .audio import AudioConfig
 from .birdseye import BirdseyeCameraConfig
 from .detect import DetectConfig
 from .ffmpeg import CameraFfmpegConfig, CameraInput
+from .geometry import CameraGeometryConfig
 from .live import CameraLiveConfig
 from .motion import MotionConfig
 from .mqtt import CameraMqttConfig
 from .notification import NotificationConfig
 from .objects import ObjectConfig
+from .http_ptz import HttpPtzConfig
 from .onvif import OnvifConfig
 from .record import RecordConfig
 from .review import ReviewConfig
@@ -123,6 +125,16 @@ class CameraConfig(FrigateBaseModel):
     )
     onvif: OnvifConfig = Field(
         default_factory=OnvifConfig, title="Camera Onvif Configuration."
+    )
+    http_ptz: HttpPtzConfig = Field(
+        default_factory=HttpPtzConfig,
+        title="HTTP/CGI PTZ Configuration.",
+        description="Alternative PTZ control via HTTP/CGI for cameras without ONVIF support.",
+    )
+    geometry: CameraGeometryConfig = Field(
+        default_factory=CameraGeometryConfig,
+        title="Camera Geometry Configuration.",
+        description="Camera height, angle, and perspective settings for improved tracking.",
     )
     type: CameraTypeEnum = Field(default=CameraTypeEnum.generic, title="Camera Type")
     ui: CameraUiConfig = Field(

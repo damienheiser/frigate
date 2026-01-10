@@ -4,10 +4,12 @@ from .camera import *  # noqa: F403
 from .detect import *  # noqa: F403
 from .ffmpeg import *  # noqa: F403
 from .genai import *  # noqa: F403
+from .geometry import *  # noqa: F403
 from .live import *  # noqa: F403
 from .motion import *  # noqa: F403
 from .mqtt import *  # noqa: F403
 from .objects import *  # noqa: F403
+from .http_ptz import *  # noqa: F403
 from .onvif import *  # noqa: F403
 from .record import *  # noqa: F403
 from .review import *  # noqa: F403
