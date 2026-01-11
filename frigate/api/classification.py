@@ -50,6 +50,67 @@ router = APIRouter(tags=[Tags.classification])
 
 
 @router.get(
+    "/faces/auto_add/status",
+    summary="Get face auto-add status",
+    description="""Returns the status of the automatic face addition feature,
+    including the number of tracked unknown face clusters and their details.
+    Requires face recognition and auto_add_enabled to be true in the configuration.""",
+)
+def get_face_auto_add_status(request: Request):
+    if not request.app.frigate_config.face_recognition.enabled:
+        return JSONResponse(
+            status_code=400,
+            content={"message": "Face recognition is not enabled.", "success": False},
+        )
+
+    context: EmbeddingsContext = request.app.embeddings
+    result = context.get_face_auto_add_status()
+
+    if not isinstance(result, dict):
+        return JSONResponse(
+            status_code=500,
+            content={
+                "success": False,
+                "message": "Could not process request.",
+            },
+        )
+
+    return JSONResponse(status_code=200, content=result)
+
+
+@router.post(
+    "/faces/auto_add/clear",
+    dependencies=[Depends(require_role(["admin"]))],
+    summary="Clear face auto-add clusters",
+    description="""Clears all tracked unknown face clusters. This resets the
+    auto-add tracking without affecting already created identities.""",
+)
+def clear_face_auto_add_clusters(request: Request):
+    if not request.app.frigate_config.face_recognition.enabled:
+        return JSONResponse(
+            status_code=400,
+            content={"message": "Face recognition is not enabled.", "success": False},
+        )
+
+    context: EmbeddingsContext = request.app.embeddings
+    result = context.clear_face_auto_add_clusters()
+
+    if not isinstance(result, dict):
+        return JSONResponse(
+            status_code=500,
+            content={
+                "success": False,
+                "message": "Could not process request.",
+            },
+        )
+
+    return JSONResponse(
+        status_code=200 if result.get("success", True) else 400,
+        content=result,
+    )
+
+
+@router.get(
     "/faces",
     response_model=FacesResponse,
     summary="Get all registered faces",

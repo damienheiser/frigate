@@ -57,10 +57,13 @@ from .camera_group import CameraGroupConfig
 from .classification import (
     AudioTranscriptionConfig,
     ClassificationConfig,
+    CrossCameraReIdConfig,
     FaceRecognitionConfig,
     LicensePlateRecognitionConfig,
+    PersistentIdentityConfig,
     SemanticSearchConfig,
 )
+from .telegram import TelegramConfig
 from .database import DatabaseConfig
 from .env import EnvVars
 from .logger import LoggerConfig
@@ -405,6 +408,20 @@ class FrigateConfig(FrigateBaseModel):
     lpr: LicensePlateRecognitionConfig = Field(
         default_factory=LicensePlateRecognitionConfig,
         title="License Plate recognition config.",
+    )
+    cross_camera_reid: CrossCameraReIdConfig = Field(
+        default_factory=CrossCameraReIdConfig,
+        title="Cross-camera re-identification configuration.",
+    )
+    persistent_identity: PersistentIdentityConfig = Field(
+        default_factory=PersistentIdentityConfig,
+        title="Persistent identity tracking across time.",
+    )
+
+    # Cloud Storage
+    telegram: TelegramConfig = Field(
+        default_factory=TelegramConfig,
+        title="Telegram cloud storage configuration.",
     )
 
     camera_groups: Dict[str, CameraGroupConfig] = Field(

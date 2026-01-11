@@ -117,12 +117,26 @@ def imagestream(
 @router.get("/{camera_name}/ptz/info", dependencies=[Depends(require_camera_access)])
 async def camera_ptz_info(request: Request, camera_name: str):
     if camera_name in request.app.frigate_config.cameras:
-        # Schedule get_camera_info in the OnvifController's event loop
-        future = asyncio.run_coroutine_threadsafe(
-            request.app.onvif.get_camera_info(camera_name), request.app.onvif.loop
-        )
-        result = future.result()
-        return JSONResponse(content=result)
+        camera_config = request.app.frigate_config.cameras[camera_name]
+
+        # Check if HTTP PTZ is enabled for this camera
+        if camera_config.http_ptz.enabled:
+            # Use HTTP PTZ controller
+            future = asyncio.run_coroutine_threadsafe(
+                request.app.http_ptz.get_camera_info(camera_name),
+                request.app.http_ptz.loop,
+            )
+            result = future.result()
+            result["ptz_type"] = "http"
+            return JSONResponse(content=result)
+        else:
+            # Use ONVIF controller
+            future = asyncio.run_coroutine_threadsafe(
+                request.app.onvif.get_camera_info(camera_name), request.app.onvif.loop
+            )
+            result = future.result()
+            result["ptz_type"] = "onvif"
+            return JSONResponse(content=result)
     else:
         return JSONResponse(
             content={"success": False, "message": "Camera not found"},

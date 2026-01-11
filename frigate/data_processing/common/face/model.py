@@ -38,6 +38,11 @@ class FaceRecognizer(ABC):
     def classify(self, face_image: np.ndarray) -> tuple[str, float] | None:
         pass
 
+    @abstractmethod
+    def embed(self, face_image: np.ndarray) -> np.ndarray | None:
+        """Get the embedding vector for a face image without classification."""
+        pass
+
     @redirect_output_to_logger(logger, logging.DEBUG)
     def init_landmark_detector(self) -> None:
         landmark_model = os.path.join(MODEL_CACHE_DIR, "facedet/landmarkdet.yaml")
@@ -165,6 +170,18 @@ class FaceNetRecognizer(FaceRecognizer):
     def clear(self) -> None:
         self.mean_embs = {}
 
+    def embed(self, face_image: np.ndarray) -> np.ndarray | None:
+        """Get embedding vector for a face image."""
+        if not self.landmark_detector:
+            return None
+
+        try:
+            img = self.align_face(face_image, face_image.shape[1], face_image.shape[0])
+            embedding = self.face_embedder([img])[0].squeeze()
+            return embedding
+        except Exception:
+            return None
+
     def run_build_task(self) -> None:
         self.model_builder_queue = queue.Queue()
 
@@ -274,6 +291,18 @@ class ArcFaceRecognizer(FaceRecognizer):
 
     def clear(self) -> None:
         self.mean_embs = {}
+
+    def embed(self, face_image: np.ndarray) -> np.ndarray | None:
+        """Get embedding vector for a face image."""
+        if not self.landmark_detector:
+            return None
+
+        try:
+            img = self.align_face(face_image, face_image.shape[1], face_image.shape[0])
+            embedding = self.face_embedder([img])[0].squeeze()
+            return embedding
+        except Exception:
+            return None
 
     def run_build_task(self) -> None:
         self.model_builder_queue = queue.Queue()

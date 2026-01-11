@@ -20,6 +20,7 @@ import type {
   CameraConfigData,
   ConfigSetBody,
 } from "@/types/cameraWizard";
+import type { DiscoveredDevice, FullSetupResult } from "@/types/discovery";
 import { processCameraName } from "@/utils/cameraUtil";
 import { cn } from "@/lib/utils";
 
@@ -71,11 +72,18 @@ const STEPS = [
 type CameraWizardDialogProps = {
   open: boolean;
   onClose: () => void;
+  discoveredSetup?: {
+    device: DiscoveredDevice;
+    result?: FullSetupResult;
+  } | null;
+  onWizardClose?: () => void;
 };
 
 export default function CameraWizardDialog({
   open,
   onClose,
+  discoveredSetup,
+  onWizardClose,
 }: CameraWizardDialogProps) {
   const { t } = useTranslation(["views/settings"]);
   const { mutate: updateConfig } = useSWR("config");
@@ -86,19 +94,73 @@ export default function CameraWizardDialog({
     shouldNavigateNext: false,
   });
 
-  // Reset wizard when opened
+  // Reset wizard when opened, pre-populate from discovery if available
   useEffect(() => {
     if (open) {
-      setCurrentStep(0);
       dispatch({ type: "RESET_ALL" });
+
+      if (discoveredSetup?.result) {
+        // Pre-populate wizard data from discovery results
+        const { result, device } = discoveredSetup;
+        const suggestedName = result.suggested_config?.name || device.ip.replace(/\./g, "_");
+
+        // Convert discovered streams to wizard format with required fields
+        const wizardStreams = result.streams.map((stream, index) => ({
+          id: `discovered-${index}-${Date.now()}`,
+          url: stream.url,
+          roles: [] as ("detect" | "record" | "audio")[],
+          restream: true,
+          useFfmpeg: false,
+          resolution: stream.video.resolution,
+        }));
+
+        // Auto-assign roles based on stream resolution
+        if (wizardStreams.length >= 2) {
+          // Sort by resolution (highest first)
+          wizardStreams.sort((a, b) => {
+            const resA = a.resolution ? parseInt(a.resolution.split("x")[0]) : 0;
+            const resB = b.resolution ? parseInt(b.resolution.split("x")[0]) : 0;
+            return resB - resA;
+          });
+          // Highest resolution for record, second for detect
+          wizardStreams[0].roles = ["record"];
+          wizardStreams[1].roles = ["detect"];
+        } else if (wizardStreams.length === 1) {
+          wizardStreams[0].roles = ["detect", "record"];
+        }
+
+        dispatch({
+          type: "UPDATE_DATA",
+          payload: {
+            cameraName: suggestedName,
+            host: device.ip,
+            streams: wizardStreams,
+            hasBackchannel: result.streams.some((s) => s.audio !== undefined),
+            probeMode: true,
+          },
+        });
+
+        // Skip to stream configuration step since we already have streams
+        if (wizardStreams.length > 0) {
+          setCurrentStep(2);
+        } else {
+          setCurrentStep(0);
+        }
+      } else {
+        setCurrentStep(0);
+      }
     }
-  }, [open]);
+  }, [open, discoveredSetup]);
 
   const handleClose = useCallback(() => {
     setCurrentStep(0);
     dispatch({ type: "RESET_ALL" });
-    onClose();
-  }, [onClose]);
+    if (onWizardClose) {
+      onWizardClose();
+    } else {
+      onClose();
+    }
+  }, [onClose, onWizardClose]);
 
   const onUpdate = useCallback((data: Partial<WizardFormData>) => {
     dispatch({ type: "UPDATE_DATA", payload: data });

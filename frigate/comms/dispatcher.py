@@ -33,6 +33,7 @@ from frigate.const import (
     UPSERT_REVIEW_SEGMENT,
 )
 from frigate.models import Event, Previews, Recordings, ReviewSegment
+from frigate.ptz.http_ptz import HttpPtzController
 from frigate.ptz.onvif import OnvifCommandEnum, OnvifController
 from frigate.types import ModelStatusTypesEnum, TrackedObjectUpdateTypesEnum
 from frigate.util.object import get_camera_regions_grid
@@ -49,12 +50,14 @@ class Dispatcher:
         config: FrigateConfig,
         config_updater: CameraConfigUpdatePublisher,
         onvif: OnvifController,
+        http_ptz: HttpPtzController,
         ptz_metrics: dict[str, PTZMetrics],
         communicators: list[Communicator],
     ) -> None:
         self.config = config
         self.config_updater = config_updater
         self.onvif = onvif
+        self.http_ptz = http_ptz
         self.ptz_metrics = ptz_metrics
         self.comms = communicators
         self.camera_activity = CameraActivityManager(config, self.publish)
@@ -614,18 +617,36 @@ class Dispatcher:
                 payload.decode("utf-8") if isinstance(payload, bytes) else payload
             ).lower()
 
-            if "preset" in preset:
-                command = OnvifCommandEnum.preset
-                param = preset[preset.index("_") + 1 :]
-            elif "move_relative" in preset:
-                command = OnvifCommandEnum.move_relative
-                param = preset[preset.index("_") + 1 :]
-            else:
-                command = OnvifCommandEnum[preset]
-                param = ""
+            # Check if camera uses HTTP PTZ instead of ONVIF
+            camera_config = self.config.cameras.get(camera_name)
+            if camera_config and camera_config.http_ptz.enabled:
+                # Route to HTTP PTZ controller
+                if "preset" in preset:
+                    command = "preset"
+                    param = preset[preset.index("_") + 1 :]
+                elif "move_relative" in preset:
+                    command = "move_relative"
+                    param = preset[preset.index("_") + 1 :]
+                else:
+                    command = preset
+                    param = ""
 
-            self.onvif.handle_command(camera_name, command, param)
-            logger.info(f"Setting ptz command to {command} for {camera_name}")
+                self.http_ptz.handle_command(camera_name, command, param)
+                logger.info(f"Setting HTTP PTZ command to {command} for {camera_name}")
+            else:
+                # Use ONVIF controller
+                if "preset" in preset:
+                    command = OnvifCommandEnum.preset
+                    param = preset[preset.index("_") + 1 :]
+                elif "move_relative" in preset:
+                    command = OnvifCommandEnum.move_relative
+                    param = preset[preset.index("_") + 1 :]
+                else:
+                    command = OnvifCommandEnum[preset]
+                    param = ""
+
+                self.onvif.handle_command(camera_name, command, param)
+                logger.info(f"Setting ONVIF PTZ command to {command} for {camera_name}")
         except KeyError as k:
             logger.error(f"Invalid PTZ command {preset}: {k}")
 

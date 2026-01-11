@@ -22,6 +22,8 @@ class EmbeddingsRequestEnum(Enum):
     recognize_face = "recognize_face"
     register_face = "register_face"
     reprocess_face = "reprocess_face"
+    get_face_auto_add_status = "get_face_auto_add_status"
+    clear_face_auto_add_clusters = "clear_face_auto_add_clusters"
     # semantic search
     embed_description = "embed_description"
     embed_thumbnail = "embed_thumbnail"

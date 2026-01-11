@@ -51,18 +51,29 @@ from frigate.log import _stop_logging
 from frigate.models import (
     Event,
     Export,
+    IdentitySighting,
+    PersistentIdentity,
     Previews,
     Recordings,
     RecordingsToDelete,
     Regions,
     ReviewSegment,
+    TelegramCache,
+    TelegramSync,
     Timeline,
     Trigger,
     User,
+    UserReviewStatus,
+)
+from frigate.integrations import (
+    TelegramCacheManager,
+    TelegramClient,
+    TelegramUploadWorker,
 )
 from frigate.object_detection.base import ObjectDetectProcess
 from frigate.output.output import OutputProcess
 from frigate.ptz.autotrack import PtzAutoTrackerThread
+from frigate.ptz.http_ptz import HttpPtzController
 from frigate.ptz.onvif import OnvifController
 from frigate.record.cleanup import RecordingCleanup
 from frigate.record.export import migrate_exports
@@ -73,6 +84,7 @@ from frigate.stats.util import stats_init
 from frigate.storage import StorageMaintainer
 from frigate.timeline import TimelineProcessor
 from frigate.track.object_processing import TrackedObjectProcessor
+from frigate.track.persistent_identity import PersistentIdentityTracker
 from frigate.util.builtin import empty_and_close_queue
 from frigate.util.image import UntrackedSharedMemory
 from frigate.util.services import set_file_limit
@@ -279,14 +291,19 @@ class FrigateApp:
         models = [
             Event,
             Export,
+            IdentitySighting,
+            PersistentIdentity,
             Previews,
             Recordings,
             RecordingsToDelete,
             Regions,
             ReviewSegment,
+            TelegramCache,
+            TelegramSync,
             Timeline,
-            User,
             Trigger,
+            User,
+            UserReviewStatus,
         ]
         self.db.bind(models)
 
@@ -315,6 +332,10 @@ class FrigateApp:
     def init_onvif(self) -> None:
         self.onvif_controller = OnvifController(self.config, self.ptz_metrics)
 
+    def init_http_ptz(self) -> None:
+        """Initialize HTTP PTZ controller for cameras that use HTTP/CGI instead of ONVIF."""
+        self.http_ptz_controller = HttpPtzController(self.config, self.ptz_metrics)
+
     def init_dispatcher(self) -> None:
         comms: list[Communicator] = []
 
@@ -337,6 +358,7 @@ class FrigateApp:
             self.config,
             self.inter_config_updater,
             self.onvif_controller,
+            self.http_ptz_controller,
             self.ptz_metrics,
             comms,
         )
@@ -458,6 +480,60 @@ class FrigateApp:
         self.storage_maintainer = StorageMaintainer(self.config, self.stop_event)
         self.storage_maintainer.start()
 
+    def init_telegram(self) -> None:
+        """Initialize Telegram cloud storage integration if enabled."""
+        self.telegram_client: Optional[TelegramClient] = None
+        self.telegram_cache: Optional[TelegramCacheManager] = None
+        self.telegram_uploader: Optional[TelegramUploadWorker] = None
+
+        if not self.config.telegram.enabled:
+            logger.debug("Telegram integration is disabled")
+            return
+
+        if not self.config.telegram.bot_token or not self.config.telegram.chat_id:
+            logger.warning(
+                "Telegram enabled but bot_token or chat_id not configured"
+            )
+            return
+
+        logger.info("Initializing Telegram cloud storage integration")
+
+        # Create Telegram client
+        self.telegram_client = TelegramClient(self.config.telegram)
+
+        # Create cache manager
+        self.telegram_cache = TelegramCacheManager(
+            self.config.telegram, self.telegram_client
+        )
+
+        # Create upload worker (subscribes to event completion)
+        self.telegram_uploader = TelegramUploadWorker(
+            self.config, self.stop_event
+        )
+        self.telegram_uploader.start()
+
+        logger.info("Telegram integration initialized successfully")
+
+    def init_persistent_identity(self) -> None:
+        """Initialize persistent identity tracker if enabled."""
+        self.persistent_identity_tracker: Optional[PersistentIdentityTracker] = None
+
+        if not self.config.persistent_identity.enabled:
+            logger.debug("Persistent identity tracking is disabled")
+            return
+
+        if not self.embeddings:
+            logger.warning(
+                "Persistent identity tracking requires embeddings context, skipping"
+            )
+            return
+
+        logger.info("Initializing persistent identity tracker")
+        self.persistent_identity_tracker = PersistentIdentityTracker(
+            self.config, self.db, self.embeddings
+        )
+        logger.info("Persistent identity tracker initialized")
+
     def start_stats_emitter(self) -> None:
         self.stats_emitter = StatsEmitter(
             self.config,
@@ -535,6 +611,7 @@ class FrigateApp:
         self.init_queues()
         self.init_database()
         self.init_onvif()
+        self.init_http_ptz()
         self.init_recording_manager()
         self.init_review_segment_manager()
         self.init_go2rtc()
@@ -551,6 +628,8 @@ class FrigateApp:
         self.start_camera_processor()
         self.start_audio_processor()
         self.start_storage_maintainer()
+        self.init_telegram()
+        self.init_persistent_identity()
         self.start_stats_emitter()
         self.start_timeline_processor()
         self.start_event_processor()
@@ -569,9 +648,14 @@ class FrigateApp:
                     self.detected_frames_processor,
                     self.storage_maintainer,
                     self.onvif_controller,
+                    self.http_ptz_controller,
                     self.stats_emitter,
                     self.event_metadata_updater,
                     self.inter_config_updater,
+                    self.telegram_client,
+                    self.telegram_cache,
+                    self.telegram_uploader,
+                    self.persistent_identity_tracker,
                 ),
                 host="127.0.0.1",
                 port=5001,
@@ -601,9 +685,19 @@ class FrigateApp:
             self.audio_process.terminate()
             self.audio_process.join()
 
+        # stop the telegram uploader
+        if self.telegram_uploader:
+            self.telegram_uploader.stop()
+            self.telegram_uploader.join(timeout=10)
+            logger.info("Telegram uploader stopped")
+
         # stop the onvif controller
         if self.onvif_controller:
             self.onvif_controller.close()
+
+        # stop the http ptz controller
+        if self.http_ptz_controller:
+            self.http_ptz_controller.close()
 
         # ensure the detectors are done
         for detector in self.detectors.values():

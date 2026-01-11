@@ -61,6 +61,8 @@ from frigate.db.sqlitevecq import SqliteVecQueueDatabase
 from frigate.events.types import EventTypeEnum, RegenerateDescriptionEnum
 from frigate.genai import get_genai_client
 from frigate.models import Event, Recordings, ReviewSegment, Trigger
+from frigate.track.cross_camera_reid import CrossCameraReIdMatcher
+from frigate.track.persistent_identity import PersistentIdentityTracker
 from frigate.util.builtin import serialize
 from frigate.util.file import get_event_thumbnail_bytes
 from frigate.util.image import SharedMemoryFrameManager
@@ -261,6 +263,34 @@ class EmbeddingMaintainer(threading.Thread):
             )
 
         self.stop_event = stop_event
+
+        # Cross-camera re-identification matcher
+        self.cross_camera_matcher: CrossCameraReIdMatcher | None = None
+        if (
+            config.cross_camera_reid.enabled
+            and config.semantic_search.enabled
+            and self.embeddings is not None
+        ):
+            from frigate.embeddings import EmbeddingsContext
+
+            embeddings_context = EmbeddingsContext(db)
+            self.cross_camera_matcher = CrossCameraReIdMatcher(
+                config, db, embeddings_context
+            )
+
+        # Persistent identity tracker for tracking recurring visitors
+        self.persistent_identity_tracker: PersistentIdentityTracker | None = None
+        if (
+            config.persistent_identity.enabled
+            and config.semantic_search.enabled
+            and self.embeddings is not None
+        ):
+            from frigate.embeddings import EmbeddingsContext
+
+            embeddings_context = EmbeddingsContext(db)
+            self.persistent_identity_tracker = PersistentIdentityTracker(
+                config, db, embeddings_context
+            )
 
         # recordings data
         self.recordings_available_through: dict[str, float] = {}
@@ -494,6 +524,24 @@ class EmbeddingMaintainer(threading.Thread):
 
                 # Embed the thumbnail
                 self._embed_thumbnail(event_id, thumbnail)
+
+                # Cross-camera re-identification
+                if self.cross_camera_matcher is not None:
+                    try:
+                        self.cross_camera_matcher.process_event_end(event, camera)
+                    except Exception as e:
+                        logger.warning(
+                            f"Error in cross-camera re-ID for {event_id}: {e}"
+                        )
+
+                # Persistent identity tracking
+                if self.persistent_identity_tracker is not None:
+                    try:
+                        self.persistent_identity_tracker.process_event_end(event, camera)
+                    except Exception as e:
+                        logger.warning(
+                            f"Error in persistent identity tracking for {event_id}: {e}"
+                        )
 
             # call any defined post processors
             for processor in self.post_processors:

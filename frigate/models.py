@@ -162,3 +162,70 @@ class Trigger(Model):
 
     class Meta:
         primary_key = CompositeKey("camera", "name")
+
+
+class TelegramSync(Model):
+    """Tracks media uploaded to Telegram for cloud storage."""
+
+    id = CharField(max_length=50)  # event_id or recording_id
+    media_type = CharField(max_length=20)  # clip, snapshot, thumbnail
+    telegram_message_id = IntegerField()  # Telegram message ID
+    telegram_file_id = CharField(max_length=100)  # Telegram file_id for retrieval
+    uploaded_at = DateTimeField()
+    file_size = IntegerField()  # Bytes
+    camera = CharField(index=True, max_length=20)
+
+    class Meta:
+        primary_key = CompositeKey("id", "media_type")
+
+
+class TelegramCache(Model):
+    """Tracks local cache metadata for Telegram files."""
+
+    telegram_file_id = CharField(max_length=100, primary_key=True)
+    local_path = CharField(unique=True)
+    last_accessed = DateTimeField(index=True)
+    file_size = IntegerField()
+    prefetched = BooleanField(default=False)
+
+
+class PersistentIdentity(Model):
+    """Tracks persistent identities for recurring visitors across time.
+
+    This model stores identity information for objects (primarily people)
+    that are seen multiple times, even across different sessions or days.
+    """
+
+    id = CharField(null=False, primary_key=True, max_length=50)  # identity-{label}-{timestamp}-{counter}
+    label = CharField(index=True, max_length=20)  # person, car, etc.
+    display_name = CharField(max_length=100, null=True)  # User-assigned name
+    created_at = DateTimeField()
+    last_seen = DateTimeField(index=True)
+    first_camera = CharField(max_length=20)  # Where first detected
+    sighting_count = IntegerField(default=1)  # How many times seen
+    confidence = FloatField(default=0.5)  # Identity confidence score
+    embedding = BlobField(null=True)  # Mean embedding vector for matching
+    data = JSONField()  # Additional metadata: thumbnail, attributes, etc.
+    # data fields:
+    # - representative_event_id: Best event for this identity
+    # - thumbnail_b64: Best thumbnail image
+    # - recent_event_ids: List of recent event IDs
+    # - cameras_seen: List of cameras where seen
+    # - attributes: Any detected attributes (clothing, etc.)
+    # - face_name: If linked to a face recognition identity
+    is_known = BooleanField(default=False)  # True if user has confirmed/named
+    merged_into = CharField(max_length=50, null=True)  # If merged with another identity
+
+
+class IdentitySighting(Model):
+    """Records each time a persistent identity is seen."""
+
+    identity = ForeignKeyField(PersistentIdentity, backref="sightings", on_delete="CASCADE")
+    event_id = CharField(max_length=30, index=True)
+    camera = CharField(max_length=20, index=True)
+    timestamp = DateTimeField(index=True)
+    confidence = FloatField()  # Match confidence for this sighting
+    embedding_distance = FloatField(null=True)  # How close to mean embedding
+
+    class Meta:
+        indexes = ((("identity", "event_id"), True),)  # Unique constraint

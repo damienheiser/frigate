@@ -17,12 +17,15 @@ from frigate.api import (
     auth,
     camera,
     classification,
+    config_builder,
     event,
     export,
+    identity,
     media,
     notification,
     preview,
     review,
+    telegram,
 )
 from frigate.api.auth import get_jwt_secret, limiter, require_admin_by_default
 from frigate.comms.event_metadata_updater import (
@@ -31,6 +34,7 @@ from frigate.comms.event_metadata_updater import (
 from frigate.config import FrigateConfig
 from frigate.config.camera.updater import CameraConfigUpdatePublisher
 from frigate.embeddings import EmbeddingsContext
+from frigate.ptz.http_ptz import HttpPtzController
 from frigate.ptz.onvif import OnvifController
 from frigate.stats.emitter import StatsEmitter
 from frigate.storage import StorageMaintainer
@@ -59,9 +63,14 @@ def create_fastapi_app(
     detected_frames_processor,
     storage_maintainer: StorageMaintainer,
     onvif: OnvifController,
+    http_ptz: HttpPtzController,
     stats_emitter: StatsEmitter,
     event_metadata_updater: EventMetadataPublisher,
     config_publisher: CameraConfigUpdatePublisher,
+    telegram_client=None,
+    telegram_cache=None,
+    telegram_uploader=None,
+    persistent_identity_tracker=None,
     enforce_default_admin: bool = True,
 ):
     logger.info("Starting FastAPI app")
@@ -121,6 +130,7 @@ def create_fastapi_app(
     app.include_router(auth.router)
     app.include_router(camera.router)
     app.include_router(classification.router)
+    app.include_router(config_builder.router)
     app.include_router(review.router)
     app.include_router(main_app.router)
     app.include_router(preview.router)
@@ -128,6 +138,8 @@ def create_fastapi_app(
     app.include_router(export.router)
     app.include_router(event.router)
     app.include_router(media.router)
+    app.include_router(telegram.router)
+    app.include_router(identity.router)
     # App Properties
     app.frigate_config = frigate_config
     app.embeddings = embeddings
@@ -135,9 +147,14 @@ def create_fastapi_app(
     app.storage_maintainer = storage_maintainer
     app.camera_error_image = None
     app.onvif = onvif
+    app.http_ptz = http_ptz
     app.stats_emitter = stats_emitter
     app.event_metadata_updater = event_metadata_updater
     app.config_publisher = config_publisher
+    app.telegram_client = telegram_client
+    app.telegram_cache = telegram_cache
+    app.telegram_uploader = telegram_uploader
+    app.persistent_identity_tracker = persistent_identity_tracker
 
     if frigate_config.auth.enabled:
         secret = get_jwt_secret()

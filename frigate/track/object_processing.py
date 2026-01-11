@@ -42,6 +42,7 @@ from frigate.events.types import EventStateEnum, EventTypeEnum
 from frigate.models import Event, ReviewSegment, Timeline
 from frigate.ptz.autotrack import PtzAutoTrackerThread
 from frigate.track.tracked_object import TrackedObject
+from frigate.util.geometry_calibration import GeometryCalibrator
 from frigate.util.image import SharedMemoryFrameManager
 
 logger = logging.getLogger(__name__)
@@ -109,8 +110,74 @@ class TrackedObjectProcessor(threading.Thread):
             lambda: defaultdict(dict)
         )
 
+        # Geometry calibrators for each camera (for height/direction inference)
+        self.geometry_calibrators: dict[str, GeometryCalibrator] = {}
+        self._init_geometry_calibrators()
+
         for camera in self.config.cameras.keys():
             self.create_camera_state(camera)
+
+    def _init_geometry_calibrators(self) -> None:
+        """Initialize geometry calibrators for cameras with auto-calibration enabled."""
+        for cam_name, cam_config in self.config.cameras.items():
+            if not cam_config.enabled:
+                continue
+            if cam_config.geometry.auto_calibrate:
+                self.geometry_calibrators[cam_name] = GeometryCalibrator(
+                    config=cam_config.geometry,
+                    frame_height=cam_config.detect.height,
+                    frame_width=cam_config.detect.width,
+                )
+                logger.debug(f"Geometry calibrator initialized for {cam_name}")
+
+    def _feed_geometry_calibration(
+        self, camera: str, tracked_objects: list[dict]
+    ) -> None:
+        """Feed person detections to geometry calibrator."""
+        if camera not in self.geometry_calibrators:
+            return
+
+        calibrator = self.geometry_calibrators[camera]
+
+        for obj in tracked_objects:
+            if obj.get("label") == "person":
+                box = obj.get("box")
+                score = obj.get("score", 0.0)
+                if box and len(box) == 4:
+                    calibrator.add_detection(
+                        bbox=tuple(box),
+                        confidence=score,
+                        label="person",
+                    )
+
+        # Check if we should run calibration
+        if calibrator.should_calibrate():
+            result = calibrator.calibrate()
+            if result:
+                calibrator.apply_to_config(result)
+                # Publish calibration update
+                self.dispatcher.publish(
+                    f"{camera}/geometry/calibration",
+                    json.dumps({
+                        "tilt_angle": result.tilt_angle,
+                        "mounting_height": result.mounting_height,
+                        "vanishing_point_y": result.vanishing_point_y,
+                        "confidence": result.confidence,
+                        "orientation": calibrator.config.orientation.value,
+                    }),
+                    retain=True,
+                )
+                logger.info(
+                    f"Camera {camera} geometry calibrated: "
+                    f"tilt={result.tilt_angle:.1f}°, "
+                    f"height={result.mounting_height:.1f}m"
+                )
+
+    def get_geometry_stats(self, camera: str) -> dict:
+        """Get geometry calibration statistics for a camera."""
+        if camera not in self.geometry_calibrators:
+            return {"enabled": False}
+        return self.geometry_calibrators[camera].get_stats()
 
     def create_camera_state(self, camera: str) -> None:
         """Creates a new camera state."""
@@ -762,6 +829,9 @@ class TrackedObjectProcessor(threading.Thread):
             tracked_objects = [
                 o.to_dict() for o in camera_state.tracked_objects.values()
             ]
+
+            # Feed detections to geometry calibrator for camera height/direction inference
+            self._feed_geometry_calibration(camera, tracked_objects)
 
             # publish info on this frame
             self.detection_publisher.publish(

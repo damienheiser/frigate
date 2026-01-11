@@ -7,7 +7,8 @@ import { FrigateConfig } from "@/types/frigateConfig";
 import { useTranslation } from "react-i18next";
 import CameraEditForm from "@/components/settings/CameraEditForm";
 import CameraWizardDialog from "@/components/settings/CameraWizardDialog";
-import { LuPlus } from "react-icons/lu";
+import { CameraDiscovery } from "@/components/settings/discovery";
+import { LuPlus, LuRadar } from "react-icons/lu";
 import { IoMdArrowRoundBack } from "react-icons/io";
 import { isDesktop } from "react-device-detect";
 import { CameraNameLabel } from "@/components/camera/FriendlyNameLabel";
@@ -15,6 +16,7 @@ import { Switch } from "@/components/ui/switch";
 import { Trans } from "react-i18next";
 import { Separator } from "@/components/ui/separator";
 import { useEnabledState } from "@/api/ws";
+import { DiscoveredDevice, FullSetupResult } from "@/types/discovery";
 
 type CameraManagementViewProps = {
   setUnsavedChanges: React.Dispatch<React.SetStateAction<boolean>>;
@@ -35,6 +37,21 @@ export default function CameraManagementView({
     undefined,
   ); // Track camera being edited
   const [showWizard, setShowWizard] = useState(false);
+  const [showDiscovery, setShowDiscovery] = useState(false);
+  const [discoveredSetup, setDiscoveredSetup] = useState<{
+    device: DiscoveredDevice;
+    result?: FullSetupResult;
+  } | null>(null);
+
+  // Handle discovered device selection
+  const handleDeviceSelect = useCallback(
+    (device: DiscoveredDevice, result?: FullSetupResult) => {
+      setDiscoveredSetup({ device, result });
+      setShowDiscovery(false);
+      setShowWizard(true); // Open wizard with pre-filled data
+    },
+    [],
+  );
 
   // List of cameras for dropdown
   const cameras = useMemo(() => {
@@ -72,14 +89,24 @@ export default function CameraManagementView({
                 {t("cameraManagement.title")}
               </Heading>
               <div className="my-4 flex flex-col gap-4">
-                <Button
-                  variant="select"
-                  onClick={() => setShowWizard(true)}
-                  className="flex max-w-48 items-center gap-2"
-                >
-                  <LuPlus className="h-4 w-4" />
-                  {t("cameraManagement.addCamera")}
-                </Button>
+                <div className="flex gap-2">
+                  <Button
+                    variant="select"
+                    onClick={() => setShowWizard(true)}
+                    className="flex items-center gap-2"
+                  >
+                    <LuPlus className="h-4 w-4" />
+                    {t("cameraManagement.addCamera")}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    onClick={() => setShowDiscovery(true)}
+                    className="flex items-center gap-2"
+                  >
+                    <LuRadar className="h-4 w-4" />
+                    Discover Cameras
+                  </Button>
+                </div>
                 {cameras.length > 0 && (
                   <>
                     <Separator className="my-2 flex bg-secondary" />
@@ -144,6 +171,17 @@ export default function CameraManagementView({
       <CameraWizardDialog
         open={showWizard}
         onClose={() => setShowWizard(false)}
+        discoveredSetup={discoveredSetup}
+        onWizardClose={() => {
+          setShowWizard(false);
+          setDiscoveredSetup(null);
+        }}
+      />
+
+      <CameraDiscovery
+        open={showDiscovery}
+        onOpenChange={setShowDiscovery}
+        onDeviceSelect={handleDeviceSelect}
       />
     </>
   );
