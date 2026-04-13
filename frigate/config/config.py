@@ -60,6 +60,7 @@ from .classification import (
     ClassificationConfig,
     FaceRecognitionConfig,
     LicensePlateRecognitionConfig,
+    PersistentIdentityConfig,
     SemanticSearchConfig,
     SemanticSearchModelEnum,
 )
@@ -533,6 +534,11 @@ class FrigateConfig(FrigateBaseModel):
         default_factory=LicensePlateRecognitionConfig,
         title="License Plate Recognition",
         description="License plate recognition settings including detection thresholds, formatting, and known plates.",
+    )
+    persistent_identity: PersistentIdentityConfig = Field(
+        default_factory=PersistentIdentityConfig,
+        title="Persistent identity tracking across time.",
+        description="Track recurring visitors (people, vehicles, etc.) across detection sessions over time.",
     )
 
     # Cloud Storage

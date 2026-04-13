@@ -13,6 +13,7 @@ __all__ = [
     "SemanticSearchConfig",
     "CameraSemanticSearchConfig",
     "LicensePlateRecognitionConfig",
+    "PersistentIdentityConfig",
 ]
 
 
@@ -445,6 +446,63 @@ class CameraAudioTranscriptionConfig(FrigateBaseModel):
         default=False,
         title="Live transcription",
         description="Enable streaming live transcription for audio as it is received.",
+    )
+
+    model_config = ConfigDict(extra="forbid", protected_namespaces=())
+
+
+class PersistentIdentityConfig(FrigateBaseModel):
+    """Configuration for persistent identity tracking across time.
+
+    This feature tracks recurring visitors (people, vehicles, etc.) across
+    multiple detection sessions, even across days or weeks. It maintains
+    a library of known identities with their visual embeddings and allows
+    linking new detections to previously seen individuals.
+    """
+
+    enabled: bool = Field(
+        default=False,
+        title="Enable persistent identity tracking.",
+        description="Track recurring visitors across detection sessions over time.",
+    )
+    similarity_threshold: float = Field(
+        default=0.70,
+        title="Similarity threshold for identity matching.",
+        description="Minimum similarity score (0-1) to match a detection to an existing identity. Higher = stricter matching.",
+        gt=0.0,
+        le=1.0,
+    )
+    min_sightings_to_confirm: int = Field(
+        default=3,
+        title="Minimum sightings to confirm identity.",
+        description="Number of consistent sightings required before an identity is considered confirmed.",
+        ge=1,
+        le=20,
+    )
+    labels: List[str] = Field(
+        default=["person"],
+        title="Labels to track as persistent identities.",
+        description="Object types to perform persistent identity tracking on. Typically 'person' works best.",
+    )
+    merge_threshold: float = Field(
+        default=0.85,
+        title="Automatic merge threshold.",
+        description="Similarity threshold above which two identities may be auto-merged. Set to 1.0 to disable auto-merge.",
+        gt=0.0,
+        le=1.0,
+    )
+    retention_days: int = Field(
+        default=90,
+        title="Identity retention period in days.",
+        description="How long to keep identity records without new sightings. Set to 0 for indefinite retention.",
+        ge=0,
+    )
+    max_identities: int = Field(
+        default=1000,
+        title="Maximum number of identities to track.",
+        description="Limit on total identities stored. Oldest inactive identities are removed when limit is reached.",
+        ge=10,
+        le=100000,
     )
 
     model_config = ConfigDict(extra="forbid", protected_namespaces=())

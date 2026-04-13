@@ -202,3 +202,40 @@ class TelegramCache(Model):
     last_accessed = DateTimeField(index=True)
     file_size = IntegerField()
     prefetched = BooleanField(default=False)
+
+
+class PersistentIdentity(Model):
+    """Tracks persistent identities for recurring visitors across time.
+
+    This model stores identity information for objects (primarily people)
+    that are seen multiple times, even across different sessions or days.
+    """
+
+    id = CharField(null=False, primary_key=True, max_length=50)
+    label = CharField(index=True, max_length=20)
+    display_name = CharField(max_length=100, null=True)
+    created_at = DateTimeField()
+    last_seen = DateTimeField(index=True)
+    first_camera = CharField(max_length=20)
+    sighting_count = IntegerField(default=1)
+    confidence = FloatField(default=0.5)
+    embedding = BlobField(null=True)
+    data = JSONField()
+    is_known = BooleanField(default=False)
+    merged_into = CharField(max_length=50, null=True)
+
+
+class IdentitySighting(Model):
+    """Records each time a persistent identity is seen."""
+
+    identity = ForeignKeyField(
+        PersistentIdentity, backref="sightings", on_delete="CASCADE"
+    )
+    event_id = CharField(max_length=30, index=True)
+    camera = CharField(max_length=20, index=True)
+    timestamp = DateTimeField(index=True)
+    confidence = FloatField()
+    embedding_distance = FloatField(null=True)
+
+    class Meta:
+        indexes = ((("identity", "event_id"), True),)

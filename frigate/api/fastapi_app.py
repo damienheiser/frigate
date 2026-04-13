@@ -21,6 +21,7 @@ from frigate.api import (
     debug_replay,
     event,
     export,
+    identity,
     media,
     motion_search,
     notification,
@@ -75,6 +76,7 @@ def create_fastapi_app(
     dispatcher: Optional[Dispatcher] = None,
     profile_manager: Optional[ProfileManager] = None,
     enforce_default_admin: bool = True,
+    persistent_identity_tracker=None,
 ):
     logger.info("Starting FastAPI app")
     app = FastAPI(
@@ -144,6 +146,7 @@ def create_fastapi_app(
     app.include_router(motion_search.router)
     app.include_router(record.router)
     app.include_router(debug_replay.router)
+    app.include_router(identity.router)
     app.include_router(telegram.router)
     # App Properties
     app.frigate_config = frigate_config
@@ -159,6 +162,7 @@ def create_fastapi_app(
     app.replay_manager = replay_manager
     app.dispatcher = dispatcher
     app.profile_manager = profile_manager
+    app.persistent_identity_tracker = persistent_identity_tracker
 
     if frigate_config.auth.enabled:
         secret = get_jwt_secret()

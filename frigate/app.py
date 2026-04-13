@@ -62,6 +62,8 @@ from frigate.integrations import (
 from frigate.models import (
     Event,
     Export,
+    IdentitySighting,
+    PersistentIdentity,
     Previews,
     Recordings,
     RecordingsToDelete,
@@ -297,6 +299,8 @@ class FrigateApp:
         models = [
             Event,
             Export,
+            IdentitySighting,
+            PersistentIdentity,
             Previews,
             Recordings,
             RecordingsToDelete,
@@ -324,6 +328,23 @@ class FrigateApp:
     def init_embeddings_client(self) -> None:
         # Create a client for other processes to use
         self.embeddings = EmbeddingsContext(self.db)
+
+    def init_persistent_identity(self) -> None:
+        """Initialize the persistent identity tracker (if enabled)."""
+        self.persistent_identity_tracker = None
+        if not self.config.persistent_identity.enabled:
+            return
+
+        try:
+            from frigate.track.persistent_identity import PersistentIdentityTracker
+
+            self.persistent_identity_tracker = PersistentIdentityTracker(
+                self.config, self.db, self.embeddings
+            )
+            logger.info("Persistent identity tracker initialized")
+        except Exception as e:
+            logger.error(f"Failed to initialize persistent identity tracker: {e}")
+            self.persistent_identity_tracker = None
 
     def init_inter_process_communicator(self) -> None:
         self.inter_process_communicator = InterProcessCommunicator()
@@ -659,6 +680,7 @@ class FrigateApp:
         self.init_dispatcher()
         self.init_profile_manager()
         self.init_embeddings_client()
+        self.init_persistent_identity()
         self.start_video_output_processor()
         self.start_ptz_autotracker()
         self.start_detected_frames_processor()
@@ -690,6 +712,7 @@ class FrigateApp:
                     self.replay_manager,
                     self.dispatcher,
                     self.profile_manager,
+                    persistent_identity_tracker=self.persistent_identity_tracker,
                 ),
                 host="127.0.0.1",
                 port=5001,
