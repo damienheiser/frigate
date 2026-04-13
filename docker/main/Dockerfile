@@ -383,11 +383,22 @@ RUN NODE_OPTIONS="--max-old-space-size=6144" npm run build \
     && mv dist/BASE_PATH/monacoeditorwork/* dist/assets/ \
     && rm -rf dist/BASE_PATH
 
+# Generate frigate/version.py. Upstream's Makefile normally writes this file
+# on the host before `docker build`, but when the image is built directly via
+# buildx (bypassing make), the file is missing and deep imports fail at
+# runtime with `ModuleNotFoundError: No module named 'frigate.version'`.
+# This stage replaces the Makefile target so the image is reproducible from
+# `docker build` alone.
+FROM alpine AS frigate-version
+ARG FRIGATE_VERSION=0.18.0-hedon
+RUN mkdir /out && printf 'VERSION = "%s"\n' "${FRIGATE_VERSION}" > /out/version.py
+
 # Collect final files in a single layer
 FROM scratch AS rootfs
 
 WORKDIR /opt/frigate/
 COPY frigate frigate/
+COPY --from=frigate-version /out/version.py frigate/version.py
 COPY migrations migrations/
 COPY --from=web-build /work/dist/ web/
 
