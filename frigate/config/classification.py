@@ -14,6 +14,7 @@ __all__ = [
     "CameraSemanticSearchConfig",
     "LicensePlateRecognitionConfig",
     "PersistentIdentityConfig",
+    "CrossCameraReIdConfig",
 ]
 
 
@@ -506,3 +507,37 @@ class PersistentIdentityConfig(FrigateBaseModel):
     )
 
     model_config = ConfigDict(extra="forbid", protected_namespaces=())
+
+
+class CrossCameraReIdConfig(FrigateBaseModel):
+    """Configuration for cross-camera object re-identification."""
+
+    enabled: bool = Field(
+        default=False,
+        title="Enable cross-camera re-identification.",
+        description="Track the same object (person, car, etc.) as it moves between camera views.",
+    )
+    similarity_threshold: float = Field(
+        default=0.65,
+        title="Similarity threshold for matching.",
+        description="Minimum similarity score (0-1) required to consider two detections as the same object. Higher = stricter matching.",
+        gt=0.0,
+        le=1.0,
+    )
+    max_time_gap: int = Field(
+        default=300,
+        title="Maximum time gap in seconds.",
+        description="Maximum time difference between events to consider them as the same object.",
+        ge=10,
+        le=3600,
+    )
+    labels: List[str] = Field(
+        default=["person", "car", "motorcycle", "bicycle", "dog", "cat"],
+        title="Labels to track across cameras.",
+        description="Object types to perform cross-camera re-identification on.",
+    )
+    require_sub_label_match: bool = Field(
+        default=True,
+        title="Require sub-label match when present.",
+        description="If both events have sub-labels (face name, license plate), require them to match.",
+    )

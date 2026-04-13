@@ -58,6 +58,7 @@ from .camera_group import CameraGroupConfig
 from .classification import (
     AudioTranscriptionConfig,
     ClassificationConfig,
+    CrossCameraReIdConfig,
     FaceRecognitionConfig,
     LicensePlateRecognitionConfig,
     PersistentIdentityConfig,
@@ -539,6 +540,11 @@ class FrigateConfig(FrigateBaseModel):
         default_factory=PersistentIdentityConfig,
         title="Persistent identity tracking across time.",
         description="Track recurring visitors (people, vehicles, etc.) across detection sessions over time.",
+    )
+    cross_camera_reid: CrossCameraReIdConfig = Field(
+        default_factory=CrossCameraReIdConfig,
+        title="Cross-camera re-identification",
+        description="Track the same object across multiple cameras using visual similarity of thumbnail embeddings.",
     )
 
     # Cloud Storage

@@ -346,6 +346,23 @@ class FrigateApp:
             logger.error(f"Failed to initialize persistent identity tracker: {e}")
             self.persistent_identity_tracker = None
 
+    def init_cross_camera_reid(self) -> None:
+        """Initialize the cross-camera re-identification matcher (if enabled)."""
+        self.cross_camera_reid_matcher = None
+        if not self.config.cross_camera_reid.enabled:
+            return
+
+        try:
+            from frigate.track.cross_camera_reid import CrossCameraReIdMatcher
+
+            self.cross_camera_reid_matcher = CrossCameraReIdMatcher(
+                self.config, self.db, self.embeddings
+            )
+            logger.info("Cross-camera re-identification matcher initialized")
+        except Exception as e:
+            logger.error(f"Failed to initialize cross-camera re-ID matcher: {e}")
+            self.cross_camera_reid_matcher = None
+
     def init_inter_process_communicator(self) -> None:
         self.inter_process_communicator = InterProcessCommunicator()
         self.inter_config_updater = CameraConfigUpdatePublisher()
@@ -681,6 +698,7 @@ class FrigateApp:
         self.init_profile_manager()
         self.init_embeddings_client()
         self.init_persistent_identity()
+        self.init_cross_camera_reid()
         self.start_video_output_processor()
         self.start_ptz_autotracker()
         self.start_detected_frames_processor()

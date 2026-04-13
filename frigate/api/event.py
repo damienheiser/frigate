@@ -2285,3 +2285,98 @@ def get_triggers_status(
             content=({"success": False, "message": "Error fetching trigger status"}),
             status_code=400,
         )
+
+
+@router.get(
+    "/events/{event_id}/cross_camera",
+    dependencies=[Depends(allow_any_authenticated())],
+    summary="Get cross-camera matches",
+    description="""Gets events from other cameras that match this event (same object).
+    Uses visual similarity from thumbnail embeddings to find the same object across cameras.
+    Requires semantic_search and cross_camera_reid to be enabled.
+    """,
+)
+def get_cross_camera_matches(
+    event_id: str,
+    allowed_cameras: List[str] = Depends(get_allowed_cameras_for_filter),
+):
+    try:
+        event = Event.get(Event.id == event_id)
+    except DoesNotExist:
+        return JSONResponse(
+            content={"success": False, "message": f"Event {event_id} not found"},
+            status_code=404,
+        )
+
+    # Check if event has cross-camera data
+    if not event.data:
+        return {"success": True, "cross_camera_id": None, "matches": []}
+
+    cross_camera_id = event.data.get("cross_camera_id")
+    matches = event.data.get("cross_camera_matches", [])
+
+    # Filter matches by allowed cameras
+    if allowed_cameras:
+        matches = [m for m in matches if m.get("camera") in allowed_cameras]
+
+    # Optionally fetch additional details for matched events
+    enriched_matches = []
+    for match in matches:
+        try:
+            matched_event = Event.get(Event.id == match.get("event_id"))
+            enriched_matches.append(
+                {
+                    **match,
+                    "label": matched_event.label,
+                    "sub_label": matched_event.sub_label,
+                    "start_time": matched_event.start_time.timestamp()
+                    if matched_event.start_time
+                    else None,
+                    "end_time": matched_event.end_time.timestamp()
+                    if matched_event.end_time
+                    else None,
+                    "thumbnail": matched_event.thumbnail,
+                }
+            )
+        except DoesNotExist:
+            # Matched event may have been deleted
+            enriched_matches.append(match)
+
+    return {
+        "success": True,
+        "cross_camera_id": cross_camera_id,
+        "matches": enriched_matches,
+    }
+
+
+@router.get(
+    "/events/cross_camera/{cross_camera_id}",
+    response_model=list[EventResponse],
+    dependencies=[Depends(allow_any_authenticated())],
+    summary="Get events by cross-camera ID",
+    description="""Gets all events that share the same cross_camera_id.
+    This returns all detections of the same object across different cameras.
+    """,
+)
+def get_events_by_cross_camera_id(
+    cross_camera_id: str,
+    allowed_cameras: List[str] = Depends(get_allowed_cameras_for_filter),
+):
+    # Query events that have this cross_camera_id in their data
+    # Note: This is a JSON field query
+    events_query = Event.select()
+
+    # Filter by allowed cameras if needed
+    if allowed_cameras:
+        events_query = events_query.where(Event.camera << allowed_cameras)
+
+    # Get all events and filter by cross_camera_id in JSON data
+    matching_events = []
+    for event in events_query:
+        if event.data and event.data.get("cross_camera_id") == cross_camera_id:
+            matching_events.append(model_to_dict(event))
+
+    # Sort by start_time
+    matching_events.sort(key=lambda e: e.get("start_time", 0))
+
+    return matching_events
