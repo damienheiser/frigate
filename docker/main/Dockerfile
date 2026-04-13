@@ -52,10 +52,44 @@ RUN --mount=type=tmpfs,target=/tmp --mount=type=tmpfs,target=/var/cache/apt \
     --mount=type=cache,target=/root/.ccache \
     /deps/build_sqlite_vec.sh
 
-FROM scratch AS go2rtc
+# Build the custom go2rtc-hksv fork in place of the stock go2rtc release.
+#
+# This replaces the previous stock download:
+#   ADD --link --chmod=755 \
+#     "https://github.com/AlexxIT/go2rtc/releases/download/v1.9.13/go2rtc_linux_${TARGETARCH}" go2rtc
+#
+# The go2rtc-hksv source tree is injected at build time via buildx's
+# additional build context mechanism. Invoke the build like this:
+#
+#   docker buildx build \
+#     --build-context go2rtc-hksv-src=<path-to-go2rtc-hksv-checkout> \
+#     -f docker/main/Dockerfile ...
+#
+# go2rtc-hksv is a fork of AlexxIT/go2rtc with HomeKit Secure Video (HKSV)
+# support ported on top. Module path remains github.com/AlexxIT/go2rtc.
+# The binary self-reports `go2rtc version 1.9.14-hksv.1+dev.<sha>`.
+#
+# This mirrors go2rtc-hksv's own docker/Dockerfile build stage exactly:
+# same base image, same flags, same cross-compile pattern — so both the
+# standalone go2rtc-hksv image and Frigate produce an identical binary.
+FROM --platform=${BUILDPLATFORM} golang:1.25-alpine AS go2rtc-hksv-build
+ARG TARGETOS
 ARG TARGETARCH
-WORKDIR /rootfs/usr/local/go2rtc/bin
-ADD --link --chmod=755 "https://github.com/AlexxIT/go2rtc/releases/download/v1.9.13/go2rtc_linux_${TARGETARCH}" go2rtc
+ENV GOOS=${TARGETOS}
+ENV GOARCH=${TARGETARCH}
+WORKDIR /build
+RUN apk add --no-cache git
+COPY --from=go2rtc-hksv-src go.mod go.sum ./
+RUN --mount=type=cache,target=/root/.cache/go-build go mod download
+COPY --from=go2rtc-hksv-src . .
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 go build -ldflags "-s -w" -trimpath -o /out/go2rtc .
+
+# Stage the go2rtc binary into a rootfs tree that deps-rootfs can COPY --from.
+# Using `scratch` keeps the stage tiny and matches the previous layout so the
+# downstream `COPY --from=go2rtc /rootfs/ /` line works unchanged.
+FROM scratch AS go2rtc
+COPY --from=go2rtc-hksv-build --chmod=755 /out/go2rtc /rootfs/usr/local/go2rtc/bin/go2rtc
 
 FROM wget AS tempio
 ARG TARGETARCH
@@ -279,6 +313,11 @@ RUN --mount=type=bind,source=docker/main/install_memryx.sh,target=/deps/install_
 COPY --from=deps-rootfs / /
 
 RUN ldconfig
+
+# Fail fast if the embedded go2rtc-hksv binary is broken (missing libc
+# deps, wrong architecture, corrupt, etc). Runs inside the target
+# platform stage so this check is meaningful for cross-arch builds.
+RUN /usr/local/go2rtc/bin/go2rtc -version
 
 EXPOSE 5000
 EXPOSE 8554
