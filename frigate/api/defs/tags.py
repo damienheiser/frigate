@@ -6,6 +6,7 @@ class Tags(Enum):
     auth = "Auth"
     camera = "Camera"
     chat = "Chat"
+    discovery = "Discovery"
     events = "Events"
     export = "Export"
     classification = "Classification"

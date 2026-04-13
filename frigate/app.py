@@ -363,6 +363,27 @@ class FrigateApp:
             logger.error(f"Failed to initialize cross-camera re-ID matcher: {e}")
             self.cross_camera_reid_matcher = None
 
+    def init_discovery(self) -> None:
+        """Initialize the camera discovery service (if enabled).
+
+        This closes the gap from the old fork where discovery code existed
+        with unit tests but nothing ever instantiated or drove it. The
+        service is created here; actual scanning is triggered on-demand
+        via the /discovery/scan API endpoint.
+        """
+        self.discovery_service = None
+        if not self.config.discovery.enabled:
+            return
+
+        try:
+            from frigate.discovery.service import DiscoveryService
+
+            self.discovery_service = DiscoveryService(self.config.discovery)
+            logger.info("Camera discovery service initialized")
+        except Exception as e:
+            logger.error(f"Failed to initialize discovery service: {e}")
+            self.discovery_service = None
+
     def init_inter_process_communicator(self) -> None:
         self.inter_process_communicator = InterProcessCommunicator()
         self.inter_config_updater = CameraConfigUpdatePublisher()
@@ -699,6 +720,7 @@ class FrigateApp:
         self.init_embeddings_client()
         self.init_persistent_identity()
         self.init_cross_camera_reid()
+        self.init_discovery()
         self.start_video_output_processor()
         self.start_ptz_autotracker()
         self.start_detected_frames_processor()
@@ -731,6 +753,7 @@ class FrigateApp:
                     self.dispatcher,
                     self.profile_manager,
                     persistent_identity_tracker=self.persistent_identity_tracker,
+                    discovery_service=self.discovery_service,
                 ),
                 host="127.0.0.1",
                 port=5001,

@@ -66,6 +66,7 @@ from .classification import (
     SemanticSearchModelEnum,
 )
 from .database import DatabaseConfig
+from ..discovery.config import DiscoveryConfig
 from .env import EnvVars
 from .logger import LoggerConfig
 from .mqtt import MqttConfig
@@ -545,6 +546,11 @@ class FrigateConfig(FrigateBaseModel):
         default_factory=CrossCameraReIdConfig,
         title="Cross-camera re-identification",
         description="Track the same object across multiple cameras using visual similarity of thumbnail embeddings.",
+    )
+    discovery: DiscoveryConfig = Field(
+        default_factory=DiscoveryConfig,
+        title="Camera discovery",
+        description="Auto-discovery of IP cameras via WS-Discovery and port scanning.",
     )
 
     # Cloud Storage
