@@ -30,6 +30,7 @@ from frigate.const import (
     AUTOTRACKING_ZOOM_OUT_HYSTERESIS,
 )
 from frigate.ptz.onvif import OnvifController
+from frigate.ptz.patrol import PatrolState, PtzPatrolController
 from frigate.track.tracked_object import TrackedObject
 from frigate.util.builtin import update_yaml_file_bulk
 from frigate.util.config import find_config_file
@@ -169,7 +170,13 @@ class PtzAutoTrackerThread(threading.Thread):
                 if not camera_config.enabled:
                     continue
 
-                if camera_config.onvif.autotracking.enabled:
+                # run maintenance when either autotracking or patrol is active
+                patrol_cfg = camera_config.onvif.patrol
+                patrol_enabled = patrol_cfg.enabled and patrol_cfg.presets
+                if (
+                    camera_config.onvif.autotracking.enabled
+                    or patrol_enabled
+                ):
                     future = asyncio.run_coroutine_threadsafe(
                         self.ptz_autotracker.camera_maintenance(camera),
                         self.ptz_autotracker.onvif.loop,
@@ -230,6 +237,12 @@ class PtzAutoTracker:
                 )
                 # Wait for the coroutine to complete
                 future.result()
+
+        # Initialize patrol controller (shares the autotracker lifecycle so
+        # it can pause patrol while tracking is active).
+        self.patrol_controller = PtzPatrolController(
+            config, ptz_metrics, dispatcher
+        )
 
     async def _autotracker_setup(self, camera_config: CameraConfig, camera: str):
         logger.debug(f"{camera}: Autotracker init")
@@ -1452,11 +1465,16 @@ class PtzAutoTracker:
                 }
 
     async def camera_maintenance(self, camera):
+        # Run patrol maintenance first — it has a lifecycle independent of
+        # autotracker init and runs even when autotracking is disabled.
+        await self._patrol_maintenance(camera)
+
         # bail and don't check anything if we're calibrating or tracking an object
         if (
-            not self.autotracker_init[camera]
-            or self.calibrating[camera]
-            or self.tracked_object[camera] is not None
+            camera not in self.autotracker_init
+            or not self.autotracker_init[camera]
+            or self.calibrating.get(camera)
+            or self.tracked_object.get(camera) is not None
         ):
             return
 
@@ -1505,3 +1523,48 @@ class PtzAutoTracker:
                 f"{camera}/ptz_autotracker/active", "OFF", retain=False
             )
             self.ptz_metrics[camera].reset.set()
+
+    async def _patrol_maintenance(self, camera: str) -> None:
+        """Run patrol logic for a camera.
+
+        Called from camera_maintenance so patrol shares the autotracker's
+        event loop. No-op when patrol is not enabled for this camera.
+        """
+        if not self.patrol_controller.is_patrol_enabled(camera):
+            return
+
+        autotrack_active = (
+            self.tracked_object.get(camera) is not None
+            or self.ptz_metrics[camera].tracking_active.is_set()
+        )
+        has_motion = not self.ptz_metrics[camera].motor_stopped.is_set()
+        has_detection = self.tracked_object.get(camera) is not None
+
+        preset_to_move = self.patrol_controller.process_camera(
+            camera,
+            autotrack_active=autotrack_active,
+            has_motion=has_motion,
+            has_detection=has_detection,
+            move_to_preset_callback=None,
+        )
+
+        if preset_to_move:
+            logger.debug(
+                f"{camera}: Patrol moving to preset '{preset_to_move}'"
+            )
+            await self.onvif._move_to_preset(camera, preset_to_move.lower())
+            while not self.ptz_metrics[camera].motor_stopped.is_set():
+                await self.onvif.get_camera_status(camera)
+            self.dispatcher.publish(
+                f"{camera}/ptz_patrol/preset",
+                preset_to_move,
+                retain=False,
+            )
+
+        patrol_state = self.patrol_controller.get_state(camera)
+        if patrol_state:
+            self.dispatcher.publish(
+                f"{camera}/ptz_patrol/state",
+                patrol_state.value,
+                retain=False,
+            )

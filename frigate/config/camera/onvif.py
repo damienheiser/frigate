@@ -10,7 +10,9 @@ from .objects import DEFAULT_TRACKED_OBJECTS
 __all__ = [
     "OnvifAuthModeEnum",
     "OnvifConfig",
+    "PatrolPresetConfig",
     "PtzAutotrackConfig",
+    "PtzPatrolConfig",
     "ZoomingModeEnum",
 ]
 
@@ -113,6 +115,98 @@ class PtzAutotrackConfig(FrigateBaseModel):
         return weights
 
 
+class PatrolPresetConfig(FrigateBaseModel):
+    """A single stop on a patrol route.
+
+    Each entry pairs an ONVIF preset name (as already configured in the camera
+    firmware) with a per-preset dwell time and relative priority used by the
+    activity-learning scheduler.
+    """
+
+    name: str = Field(
+        title="Preset name",
+        description="Preset name (as stored in the camera firmware).",
+    )
+    dwell_time: int = Field(
+        default=10,
+        title="Dwell time",
+        description="Seconds to dwell at this preset before moving on.",
+        ge=1,
+        le=300,
+    )
+    priority: int = Field(
+        default=1,
+        title="Priority",
+        description="Relative priority used when activity_learning is on.",
+        ge=1,
+        le=10,
+    )
+
+
+class PtzPatrolConfig(FrigateBaseModel):
+    """Configuration for the PTZ patrol controller."""
+
+    enabled: bool = Field(
+        default=False,
+        title="Enable patrol",
+        description="Enable automatic patrol cycling for this camera.",
+    )
+    presets: list[PatrolPresetConfig] = Field(
+        default_factory=list,
+        title="Patrol presets",
+        description="Ordered list of presets to visit during patrol.",
+    )
+    default_dwell_time: int = Field(
+        default=10,
+        title="Default dwell time",
+        description="Fallback dwell time (seconds) for presets without one.",
+        ge=1,
+        le=300,
+    )
+    pause_on_motion: bool = Field(
+        default=True,
+        title="Pause on motion",
+        description="Pause patrol when motion is detected at the current preset.",
+    )
+    pause_on_detection: bool = Field(
+        default=True,
+        title="Pause on detection",
+        description="Pause patrol when an object is detected at the current preset.",
+    )
+    max_pause_time: int = Field(
+        default=60,
+        title="Max pause time",
+        description="Maximum seconds to stay paused before resuming patrol.",
+        ge=1,
+        le=3600,
+    )
+    ai_scene_analysis: bool = Field(
+        default=False,
+        title="AI scene analysis",
+        description="Use AI scene analysis to prioritize presets (experimental).",
+    )
+    activity_learning: bool = Field(
+        default=True,
+        title="Activity learning",
+        description="Learn per-preset activity to adjust dwell times.",
+    )
+    schedule_enabled: bool = Field(
+        default=False,
+        title="Enable schedule",
+        description="Only patrol inside the configured time window.",
+    )
+    schedule_start: str = Field(
+        default="00:00",
+        title="Schedule start",
+        description="Start of the patrol schedule window (HH:MM, 24-hour).",
+    )
+    schedule_end: str = Field(
+        default="23:59",
+        title="Schedule end",
+        description="End of the patrol schedule window (HH:MM, 24-hour).",
+    )
+
+
 class OnvifConfig(FrigateBaseModel):
     host: EnvString = Field(
         default="",
@@ -148,6 +242,11 @@ class OnvifConfig(FrigateBaseModel):
         default_factory=PtzAutotrackConfig,
         title="Autotracking",
         description="Automatically track moving objects and keep them centered in the frame using PTZ camera movements.",
+    )
+    patrol: PtzPatrolConfig = Field(
+        default_factory=PtzPatrolConfig,
+        title="Patrol",
+        description="PTZ patrol cycling with activity learning.",
     )
     ignore_time_mismatch: bool = Field(
         default=False,
