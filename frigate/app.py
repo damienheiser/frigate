@@ -54,6 +54,11 @@ from frigate.events.cleanup import EventCleanup
 from frigate.events.maintainer import EventProcessor
 from frigate.jobs.motion_search import stop_all_motion_search_jobs
 from frigate.log import _stop_logging
+from frigate.integrations import (
+    TelegramCacheManager,
+    TelegramClient,
+    TelegramUploadWorker,
+)
 from frigate.models import (
     Event,
     Export,
@@ -62,6 +67,8 @@ from frigate.models import (
     RecordingsToDelete,
     Regions,
     ReviewSegment,
+    TelegramCache,
+    TelegramSync,
     Timeline,
     Trigger,
     User,
@@ -295,6 +302,8 @@ class FrigateApp:
             RecordingsToDelete,
             Regions,
             ReviewSegment,
+            TelegramCache,
+            TelegramSync,
             Timeline,
             User,
             Trigger,
@@ -482,6 +491,40 @@ class FrigateApp:
         self.storage_maintainer = StorageMaintainer(self.config, self.stop_event)
         self.storage_maintainer.start()
 
+    def init_telegram(self) -> None:
+        """Initialize Telegram cloud storage integration if enabled."""
+        self.telegram_client: Optional[TelegramClient] = None
+        self.telegram_cache: Optional[TelegramCacheManager] = None
+        self.telegram_uploader: Optional[TelegramUploadWorker] = None
+
+        if not self.config.telegram.enabled:
+            logger.debug("Telegram integration is disabled")
+            return
+
+        if not self.config.telegram.bot_token or not self.config.telegram.chat_id:
+            logger.warning(
+                "Telegram enabled but bot_token or chat_id not configured"
+            )
+            return
+
+        logger.info("Initializing Telegram cloud storage integration")
+
+        # Create Telegram client
+        self.telegram_client = TelegramClient(self.config.telegram)
+
+        # Create cache manager
+        self.telegram_cache = TelegramCacheManager(
+            self.config.telegram, self.telegram_client
+        )
+
+        # Create upload worker (subscribes to event completion)
+        self.telegram_uploader = TelegramUploadWorker(
+            self.config, self.stop_event
+        )
+        self.telegram_uploader.start()
+
+        logger.info("Telegram integration initialized successfully")
+
     def start_stats_emitter(self) -> None:
         self.stats_emitter = StatsEmitter(
             self.config,
@@ -622,6 +665,7 @@ class FrigateApp:
         self.start_camera_processor()
         self.start_audio_processor()
         self.start_storage_maintainer()
+        self.init_telegram()
         self.start_stats_emitter()
         self.start_timeline_processor()
         self.start_event_processor()

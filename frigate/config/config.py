@@ -70,6 +70,7 @@ from .mqtt import MqttConfig
 from .network import NetworkingConfig
 from .profile import ProfileDefinitionConfig
 from .proxy import ProxyConfig
+from .telegram import TelegramConfig
 from .telemetry import TelemetryConfig
 from .tls import TlsConfig
 from .ui import UIConfig
@@ -532,6 +533,12 @@ class FrigateConfig(FrigateBaseModel):
         default_factory=LicensePlateRecognitionConfig,
         title="License Plate Recognition",
         description="License plate recognition settings including detection thresholds, formatting, and known plates.",
+    )
+
+    # Cloud Storage
+    telegram: TelegramConfig = Field(
+        default_factory=TelegramConfig,
+        title="Telegram cloud storage configuration.",
     )
 
     camera_groups: Dict[str, CameraGroupConfig] = Field(

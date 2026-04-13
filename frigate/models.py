@@ -177,3 +177,28 @@ class Trigger(Model):
 
     class Meta:
         primary_key = CompositeKey("camera", "name")
+
+
+class TelegramSync(Model):
+    """Tracks media uploaded to Telegram for cloud storage."""
+
+    id = CharField(max_length=50)  # event_id or recording_id
+    media_type = CharField(max_length=20)  # clip, snapshot, thumbnail
+    telegram_message_id = IntegerField()  # Telegram message ID
+    telegram_file_id = CharField(max_length=100)  # Telegram file_id for retrieval
+    uploaded_at = DateTimeField()
+    file_size = IntegerField()  # Bytes
+    camera = CharField(index=True, max_length=20)
+
+    class Meta:
+        primary_key = CompositeKey("id", "media_type")
+
+
+class TelegramCache(Model):
+    """Tracks local cache metadata for Telegram files."""
+
+    telegram_file_id = CharField(max_length=100, primary_key=True)
+    local_path = CharField(unique=True)
+    last_accessed = DateTimeField(index=True)
+    file_size = IntegerField()
+    prefetched = BooleanField(default=False)
