@@ -1,0 +1,56 @@
+---
+# Minimal Frigate config for the frigate-hedon system test suite.
+#
+# Goals:
+#   - Start Frigate without needing any real cameras, detectors, or MQTT broker.
+#   - Exercise the pydantic model fields for all six integrated custom features
+#     so that a config-validation regression in any of them fails startup.
+#   - Leave the discovery service enabled so that /api/discovery/* endpoints
+#     actually have a live service behind them (the rest of the features can
+#     stay disabled — the tests introspect Pydantic models and enum classes,
+#     which doesn't require the subsystem to be running).
+#   - Disable native auth so pytest can hit /api/* on port 5000 without
+#     managing cookies.
+
+mqtt:
+  enabled: false
+
+auth:
+  enabled: false
+
+# One camera is required by FrigateConfig, but it stays fully disabled so
+# Frigate never tries to spin up ffmpeg or a detector.
+cameras:
+  test_camera:
+    enabled: false
+    ffmpeg:
+      inputs:
+        - path: rtsp://placeholder.invalid/stream
+          roles:
+            - detect
+    detect:
+      enabled: false
+      width: 1280
+      height: 720
+
+# --- Custom features (all off-by-default except discovery) -------------------
+
+telegram:
+  enabled: false
+
+persistent_identity:
+  enabled: false
+
+cross_camera_reid:
+  enabled: false
+
+discovery:
+  enabled: true
+  port_scan_enabled: false
+
+# PTZ features (HTTP PTZ auth_mode + patrol) live on a camera's onvif section,
+# so they don't need a global config section. The tests introspect the enum
+# and the config class directly.
+
+logger:
+  default: info

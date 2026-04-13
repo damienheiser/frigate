@@ -58,4 +58,7 @@ run_tests: local
 	docker run --rm --workdir=/opt/frigate --entrypoint= frigate:latest \
 		python3 -u -m mypy --config-file frigate/mypy.ini frigate
 
-.PHONY: run_tests
+system_test:
+	pytest tests/system/ -v
+
+.PHONY: run_tests system_test

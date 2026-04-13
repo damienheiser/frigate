@@ -1,0 +1,43 @@
+---
+# Minimal docker-compose stack for frigate-hedon system tests.
+#
+# Brings up the built frigate-hedon:dev image with a camera-less config so
+# the test harness can poke at the Frigate HTTP API, exec into the container,
+# and verify that all six integrated custom features plus the embedded
+# go2rtc-hksv binary are wired up correctly.
+#
+# Port 5000 is nginx's internal (unauthenticated) listen port inside the
+# container; Frigate's own healthcheck hits /api/version there. We expose it
+# on the host so pytest can reach /api/* without dealing with auth cookies.
+# Port 1984 is go2rtc's HTTP API, exposed for completeness (not required by
+# the current test suite but useful for manual debugging).
+#
+# The `pull_policy: never` line forbids docker-compose from trying to fetch
+# frigate-hedon:dev from a registry — the image must exist locally (built in
+# Phase 10 via `docker buildx build ... -t frigate-hedon:dev --load`).
+
+services:
+  frigate:
+    image: frigate-hedon:dev
+    pull_policy: never
+    container_name: frigate-hedon-systest
+    shm_size: "256mb"
+    environment:
+      FRIGATE_LOG_LEVEL: "info"
+    volumes:
+      - ./config.yml:/config/config.yml:ro
+      - frigate-media:/media/frigate
+      - frigate-cache:/tmp/cache
+    ports:
+      - "5000:5000"  # nginx internal (unauth) — used by the test client
+      - "1984:1984"  # go2rtc HTTP API
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail --silent --show-error http://127.0.0.1:5000/api/version || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 10s
+
+volumes:
+  frigate-media:
+  frigate-cache:
