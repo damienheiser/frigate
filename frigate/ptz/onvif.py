@@ -1,4 +1,12 @@
-"""Configure and control camera via onvif."""
+"""Configure and control camera via onvif.
+
+The :class:`OnvifController` also carries vendor-specific HTTP PTZ dispatch
+for cameras that only expose CGI/HTTP PTZ interfaces (Hikvision ISAPI, Dahua
+HTTP CGI, Reolink REST). The dispatch is selected by ``camera.onvif.auth_mode``
+so there is no parallel PTZ subsystem — the same controller, the same config
+surface, the same camera state. See :class:`OnvifAuthModeEnum` in
+``frigate/config/camera/onvif.py`` for the available modes.
+"""
 
 import asyncio
 import logging
@@ -7,7 +15,7 @@ import time
 from enum import Enum
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 import numpy
 from onvif import ONVIFCamera, ONVIFError, ONVIFService
@@ -15,6 +23,7 @@ from zeep.exceptions import Fault, TransportError
 
 from frigate.camera import PTZMetrics
 from frigate.config import FrigateConfig, ZoomingModeEnum
+from frigate.config.camera.onvif import OnvifAuthModeEnum
 from frigate.config.camera.updater import (
     CameraConfigUpdateEnum,
     CameraConfigUpdateSubscriber,
@@ -801,10 +810,394 @@ class OnvifController:
             logger.warning(f"Onvif sending focus request to {camera_name} failed: {e}")
             self.cams[camera_name]["active"] = False
 
+    # -- HTTP PTZ dispatch (auth_mode = *_http) ---------------------------
+
+    def _http_ptz_mode(self, camera_name: str) -> OnvifAuthModeEnum:
+        cam = self.camera_configs.get(camera_name)
+        if cam is None:
+            return OnvifAuthModeEnum.onvif
+        return getattr(cam.onvif, "auth_mode", OnvifAuthModeEnum.onvif)
+
+    def _http_ptz_base_url(self, camera_name: str) -> str:
+        cam = self.camera_configs[camera_name]
+        host = cam.onvif.host or ""
+        # strip scheme if the user pasted one
+        if "://" in host:
+            host = host.split("://", 1)[1]
+        host = host.split("/", 1)[0]
+        if cam.onvif.http_tls:
+            scheme = "https"
+            default_port = 443
+        else:
+            scheme = "http"
+            default_port = 80
+        port = cam.onvif.http_port or default_port
+        return f"{scheme}://{host}:{port}"
+
+    async def _http_ptz_request(
+        self,
+        camera_name: str,
+        method: str,
+        url: str,
+        *,
+        data: Optional[list] = None,
+        xml_data: Optional[str] = None,
+    ) -> Optional[dict]:
+        """Send an HTTP PTZ request using aiohttp with Basic/Digest auth.
+
+        Deferred import keeps aiohttp out of the import graph for users who
+        stay on the stock ONVIF SOAP path.
+        """
+        try:
+            import aiohttp
+            from aiohttp import BasicAuth
+        except ImportError:
+            logger.error(
+                f"HTTP PTZ requires aiohttp but it is not installed ({camera_name})"
+            )
+            return None
+
+        cam = self.camera_configs[camera_name]
+        auth = None
+        if cam.onvif.user and cam.onvif.password:
+            user = cam.onvif.user
+            password = cam.onvif.password
+            if isinstance(user, bytes):
+                user = user.decode("utf-8")
+            if isinstance(password, bytes):
+                password = password.decode("utf-8")
+            auth = BasicAuth(user, password)
+
+        connector = aiohttp.TCPConnector(ssl=cam.onvif.http_verify_ssl)
+        timeout = aiohttp.ClientTimeout(total=10)
+        headers: dict[str, str] = {}
+        if xml_data is not None:
+            headers["Content-Type"] = "application/xml"
+
+        try:
+            async with aiohttp.ClientSession(
+                auth=auth, connector=connector, timeout=timeout
+            ) as session:
+                async with session.request(
+                    method,
+                    url,
+                    json=data if data is not None and xml_data is None else None,
+                    data=xml_data,
+                    headers=headers,
+                ) as response:
+                    if response.status == 200:
+                        content_type = response.headers.get("Content-Type", "")
+                        if "json" in content_type:
+                            return await response.json()
+                        return {"success": True, "text": await response.text()}
+                    logger.warning(
+                        f"HTTP PTZ request failed for {camera_name}: "
+                        f"{response.status}"
+                    )
+                    return None
+        except Exception as e:
+            logger.error(f"HTTP PTZ request error for {camera_name}: {e}")
+            return None
+
+    # -- Hikvision ISAPI --------------------------------------------------
+
+    async def _hik_http_continuous(
+        self, camera_name: str, pan: int, tilt: int, zoom: int = 0
+    ) -> None:
+        cam = self.camera_configs[camera_name]
+        channel = cam.onvif.http_channel
+        base_url = self._http_ptz_base_url(camera_name)
+        move_speed = int(cam.onvif.http_move_speed * 100)
+        zoom_speed = int(cam.onvif.http_zoom_speed * 100)
+        xml_data = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            "<PTZData>"
+            f"<pan>{pan * move_speed}</pan>"
+            f"<tilt>{tilt * move_speed}</tilt>"
+            f"<zoom>{zoom * zoom_speed}</zoom>"
+            "</PTZData>"
+        )
+        url = f"{base_url}/ISAPI/PTZCtrl/channels/{channel}/continuous"
+        await self._http_ptz_request(
+            camera_name, "PUT", url, xml_data=xml_data
+        )
+
+    async def _hik_http_stop(self, camera_name: str) -> None:
+        cam = self.camera_configs[camera_name]
+        channel = cam.onvif.http_channel
+        base_url = self._http_ptz_base_url(camera_name)
+        xml_data = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            "<PTZData><pan>0</pan><tilt>0</tilt><zoom>0</zoom></PTZData>"
+        )
+        url = f"{base_url}/ISAPI/PTZCtrl/channels/{channel}/continuous"
+        await self._http_ptz_request(
+            camera_name, "PUT", url, xml_data=xml_data
+        )
+
+    async def _hik_http_preset(self, camera_name: str, preset: str) -> None:
+        cam = self.camera_configs[camera_name]
+        channel = cam.onvif.http_channel
+        base_url = self._http_ptz_base_url(camera_name)
+        try:
+            preset_id = int(preset)
+        except (TypeError, ValueError):
+            preset_id = 1
+        url = (
+            f"{base_url}/ISAPI/PTZCtrl/channels/{channel}/presets/"
+            f"{preset_id}/goto"
+        )
+        await self._http_ptz_request(camera_name, "PUT", url)
+
+    async def _hik_http_relative(
+        self, camera_name: str, pan: float, tilt: float, zoom: float
+    ) -> None:
+        cam = self.camera_configs[camera_name]
+        channel = cam.onvif.http_channel
+        base_url = self._http_ptz_base_url(camera_name)
+        pan_scaled = int(pan * 100)
+        tilt_scaled = int(tilt * 100)
+        zoom_scaled = int(zoom * 100)
+        xml_data = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            "<PTZData>"
+            f"<pan>{pan_scaled}</pan>"
+            f"<tilt>{tilt_scaled}</tilt>"
+            f"<zoom>{zoom_scaled}</zoom>"
+            "</PTZData>"
+        )
+        url = f"{base_url}/ISAPI/PTZCtrl/channels/{channel}/relative"
+        await self._http_ptz_request(
+            camera_name, "PUT", url, xml_data=xml_data
+        )
+
+    # -- Dahua CGI --------------------------------------------------------
+
+    async def _dahua_http_continuous(
+        self, camera_name: str, pan: int, tilt: int, zoom: int = 0
+    ) -> None:
+        cam = self.camera_configs[camera_name]
+        channel = cam.onvif.http_channel
+        base_url = self._http_ptz_base_url(camera_name)
+        move_speed = max(1, int(cam.onvif.http_move_speed * 8))
+        zoom_speed = max(1, int(cam.onvif.http_zoom_speed * 8))
+
+        code = ""
+        arg2 = move_speed
+        if pan > 0:
+            code = "Right"
+        elif pan < 0:
+            code = "Left"
+        elif tilt > 0:
+            code = "Up"
+        elif tilt < 0:
+            code = "Down"
+        elif zoom > 0:
+            code = "ZoomTele"
+            arg2 = zoom_speed
+        elif zoom < 0:
+            code = "ZoomWide"
+            arg2 = zoom_speed
+        else:
+            return
+
+        url = (
+            f"{base_url}/cgi-bin/ptz.cgi?action=start&channel={channel}"
+            f"&code={code}&arg1=0&arg2={arg2}&arg3=0"
+        )
+        await self._http_ptz_request(camera_name, "GET", url)
+
+    async def _dahua_http_stop(self, camera_name: str) -> None:
+        cam = self.camera_configs[camera_name]
+        channel = cam.onvif.http_channel
+        base_url = self._http_ptz_base_url(camera_name)
+        url = (
+            f"{base_url}/cgi-bin/ptz.cgi?action=stop&channel={channel}"
+            "&code=Up&arg1=0&arg2=0&arg3=0"
+        )
+        await self._http_ptz_request(camera_name, "GET", url)
+
+    async def _dahua_http_preset(self, camera_name: str, preset: str) -> None:
+        cam = self.camera_configs[camera_name]
+        channel = cam.onvif.http_channel
+        base_url = self._http_ptz_base_url(camera_name)
+        try:
+            preset_id = int(preset)
+        except (TypeError, ValueError):
+            preset_id = 1
+        url = (
+            f"{base_url}/cgi-bin/ptz.cgi?action=start&channel={channel}"
+            f"&code=GotoPreset&arg1=0&arg2={preset_id}&arg3=0"
+        )
+        await self._http_ptz_request(camera_name, "GET", url)
+
+    # -- Reolink REST -----------------------------------------------------
+
+    async def _reolink_http_cmd(
+        self,
+        camera_name: str,
+        operation: str,
+        *,
+        speed: Optional[int] = None,
+        preset_id: Optional[int] = None,
+    ) -> None:
+        cam = self.camera_configs[camera_name]
+        # Reolink API uses 0-based channels; humans configure 1-based.
+        channel = cam.onvif.http_channel - 1
+        base_url = self._http_ptz_base_url(camera_name)
+        if speed is None:
+            speed = max(1, int(cam.onvif.http_move_speed * 64))
+        param: dict[str, Any] = {
+            "channel": channel,
+            "op": operation,
+            "speed": speed,
+        }
+        if preset_id is not None:
+            param["id"] = preset_id
+        data = [{"cmd": "PtzCtrl", "action": 0, "param": param}]
+        url = f"{base_url}/api.cgi?cmd=PtzCtrl"
+        await self._http_ptz_request(camera_name, "POST", url, data=data)
+
+    # -- HTTP PTZ dispatch entry point -----------------------------------
+
+    async def _http_ptz_handle(
+        self,
+        camera_name: str,
+        mode: OnvifAuthModeEnum,
+        command: OnvifCommandEnum,
+        param: str,
+    ) -> None:
+        if command == OnvifCommandEnum.init:
+            return
+
+        if command == OnvifCommandEnum.stop:
+            if mode == OnvifAuthModeEnum.hikvision_http:
+                await self._hik_http_stop(camera_name)
+            elif mode == OnvifAuthModeEnum.dahua_http:
+                await self._dahua_http_stop(camera_name)
+            elif mode == OnvifAuthModeEnum.reolink_http:
+                await self._reolink_http_cmd(camera_name, "Stop")
+            return
+
+        if command == OnvifCommandEnum.preset:
+            if mode == OnvifAuthModeEnum.hikvision_http:
+                await self._hik_http_preset(camera_name, param)
+            elif mode == OnvifAuthModeEnum.dahua_http:
+                await self._dahua_http_preset(camera_name, param)
+            elif mode == OnvifAuthModeEnum.reolink_http:
+                try:
+                    preset_id = int(param)
+                except (TypeError, ValueError):
+                    preset_id = 0
+                await self._reolink_http_cmd(
+                    camera_name, "ToPos", speed=32, preset_id=preset_id
+                )
+            return
+
+        if command == OnvifCommandEnum.move_relative:
+            parts = param.split("_")
+            if len(parts) == 3:
+                _, pan_s, tilt_s = parts
+                zoom_f = 0.0
+            elif len(parts) == 4:
+                _, pan_s, tilt_s, zoom_s = parts
+                zoom_f = float(zoom_s)
+            else:
+                logger.error(
+                    f"Invalid move_relative params for HTTP PTZ: {param}"
+                )
+                return
+            pan_f = float(pan_s)
+            tilt_f = float(tilt_s)
+            if mode == OnvifAuthModeEnum.hikvision_http:
+                await self._hik_http_relative(
+                    camera_name, pan_f, tilt_f, zoom_f
+                )
+            elif mode == OnvifAuthModeEnum.dahua_http:
+                # Dahua lacks true relative move; simulate via continuous+sleep.
+                if pan_f != 0:
+                    await self._dahua_http_continuous(
+                        camera_name, 1 if pan_f > 0 else -1, 0
+                    )
+                    await asyncio.sleep(abs(pan_f) * 0.5)
+                    await self._dahua_http_stop(camera_name)
+                if tilt_f != 0:
+                    await self._dahua_http_continuous(
+                        camera_name, 0, 1 if tilt_f > 0 else -1
+                    )
+                    await asyncio.sleep(abs(tilt_f) * 0.5)
+                    await self._dahua_http_stop(camera_name)
+            elif mode == OnvifAuthModeEnum.reolink_http:
+                if pan_f > 0:
+                    await self._reolink_http_cmd(camera_name, "Right")
+                elif pan_f < 0:
+                    await self._reolink_http_cmd(camera_name, "Left")
+                if tilt_f > 0:
+                    await self._reolink_http_cmd(camera_name, "Up")
+                elif tilt_f < 0:
+                    await self._reolink_http_cmd(camera_name, "Down")
+                await asyncio.sleep(max(abs(pan_f), abs(tilt_f)) * 0.5)
+                await self._reolink_http_cmd(camera_name, "Stop")
+            return
+
+        if command in (OnvifCommandEnum.zoom_in, OnvifCommandEnum.zoom_out):
+            zoom = 1 if command == OnvifCommandEnum.zoom_in else -1
+            if mode == OnvifAuthModeEnum.hikvision_http:
+                await self._hik_http_continuous(camera_name, 0, 0, zoom)
+            elif mode == OnvifAuthModeEnum.dahua_http:
+                await self._dahua_http_continuous(camera_name, 0, 0, zoom)
+            elif mode == OnvifAuthModeEnum.reolink_http:
+                op = "ZoomInc" if zoom > 0 else "ZoomDec"
+                await self._reolink_http_cmd(camera_name, op)
+            return
+
+        # directional move
+        pan_i = 0
+        tilt_i = 0
+        if command == OnvifCommandEnum.move_up:
+            tilt_i = 1
+        elif command == OnvifCommandEnum.move_down:
+            tilt_i = -1
+        elif command == OnvifCommandEnum.move_left:
+            pan_i = -1
+        elif command == OnvifCommandEnum.move_right:
+            pan_i = 1
+
+        if mode == OnvifAuthModeEnum.hikvision_http:
+            await self._hik_http_continuous(camera_name, pan_i, tilt_i)
+        elif mode == OnvifAuthModeEnum.dahua_http:
+            await self._dahua_http_continuous(camera_name, pan_i, tilt_i)
+        elif mode == OnvifAuthModeEnum.reolink_http:
+            op_map = {
+                OnvifCommandEnum.move_up: "Up",
+                OnvifCommandEnum.move_down: "Down",
+                OnvifCommandEnum.move_left: "Left",
+                OnvifCommandEnum.move_right: "Right",
+            }
+            op = op_map.get(command)
+            if op:
+                await self._reolink_http_cmd(camera_name, op)
+
     async def handle_command_async(
         self, camera_name: str, command: OnvifCommandEnum, param: str = ""
     ) -> None:
         """Handle ONVIF commands asynchronously"""
+        if camera_name not in self.camera_configs:
+            logger.error(f"ONVIF is not configured for {camera_name}")
+            return
+
+        # HTTP PTZ dispatch bypasses ONVIF SOAP init entirely — these cameras
+        # may not speak ONVIF at all, but they reuse the same config surface.
+        mode = self._http_ptz_mode(camera_name)
+        if mode != OnvifAuthModeEnum.onvif:
+            try:
+                await self._http_ptz_handle(camera_name, mode, command, param)
+            except Exception as e:
+                logger.error(
+                    f"HTTP PTZ command error for {camera_name}: {e}"
+                )
+            return
+
         if camera_name not in self.cams.keys():
             logger.error(f"ONVIF is not configured for {camera_name}")
             return

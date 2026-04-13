@@ -7,7 +7,29 @@ from ..base import FrigateBaseModel
 from ..env import EnvString
 from .objects import DEFAULT_TRACKED_OBJECTS
 
-__all__ = ["OnvifConfig", "PtzAutotrackConfig", "ZoomingModeEnum"]
+__all__ = [
+    "OnvifAuthModeEnum",
+    "OnvifConfig",
+    "PtzAutotrackConfig",
+    "ZoomingModeEnum",
+]
+
+
+class OnvifAuthModeEnum(str, Enum):
+    """PTZ controller authentication / protocol mode.
+
+    The default ``onvif`` value uses the standard ONVIF SOAP interface. The
+    remaining values extend the ONVIF controller to drive cameras that only
+    expose vendor-specific HTTP PTZ endpoints — they share the same config
+    surface as ONVIF (``host``, ``port``, ``user``, ``password``) and are
+    handled by the same :class:`OnvifController` instance so callers do not
+    need a parallel HTTP PTZ subsystem.
+    """
+
+    onvif = "onvif"
+    hikvision_http = "hikvision_http"
+    dahua_http = "dahua_http"
+    reolink_http = "reolink_http"
 
 
 class ZoomingModeEnum(str, Enum):
@@ -131,4 +153,52 @@ class OnvifConfig(FrigateBaseModel):
         default=False,
         title="Ignore time mismatch",
         description="Ignore time synchronization differences between camera and Frigate server for ONVIF communication.",
+    )
+    auth_mode: OnvifAuthModeEnum = Field(
+        default=OnvifAuthModeEnum.onvif,
+        title="PTZ auth mode / protocol",
+        description=(
+            "Controls how PTZ commands are dispatched. 'onvif' (default) uses the "
+            "standard ONVIF SOAP interface. The 'hikvision_http', 'dahua_http', and "
+            "'reolink_http' modes drive the camera over HTTP/CGI directly — useful "
+            "for cameras that expose only partial or broken ONVIF PTZ support."
+        ),
+    )
+    http_port: Optional[int] = Field(
+        default=None,
+        title="HTTP PTZ port",
+        description=(
+            "Port used for HTTP PTZ dispatch when auth_mode is a *_http mode. "
+            "Defaults to 80 (443 when tls_insecure is false and tls is true)."
+        ),
+    )
+    http_tls: bool = Field(
+        default=False,
+        title="Use HTTPS for HTTP PTZ",
+        description="Use https:// instead of http:// for HTTP PTZ dispatch.",
+    )
+    http_verify_ssl: bool = Field(
+        default=True,
+        title="Verify SSL for HTTP PTZ",
+        description="Verify TLS certificates for HTTP PTZ dispatch.",
+    )
+    http_channel: int = Field(
+        default=1,
+        title="HTTP PTZ channel",
+        description="Channel number for multi-channel devices (1-based).",
+        ge=1,
+    )
+    http_move_speed: float = Field(
+        default=0.5,
+        title="HTTP PTZ movement speed",
+        description="Speed of HTTP PTZ pan/tilt movements (0.0-1.0).",
+        ge=0.0,
+        le=1.0,
+    )
+    http_zoom_speed: float = Field(
+        default=0.5,
+        title="HTTP PTZ zoom speed",
+        description="Speed of HTTP PTZ zoom movements (0.0-1.0).",
+        ge=0.0,
+        le=1.0,
     )
