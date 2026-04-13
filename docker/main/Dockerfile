@@ -376,7 +376,10 @@ COPY web/package.json web/package-lock.json ./
 RUN npm install
 
 COPY web/ ./
-RUN npm run build \
+# Node 20's default V8 old-space heap (~4 GiB) is not enough for the Monaco
+# editor bundle on memory-constrained Docker Desktop hosts. Bump it so the
+# build works even on a host with ~8 GiB allocated to Docker.
+RUN NODE_OPTIONS="--max-old-space-size=6144" npm run build \
     && mv dist/BASE_PATH/monacoeditorwork/* dist/assets/ \
     && rm -rf dist/BASE_PATH
 
